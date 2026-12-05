@@ -15,7 +15,9 @@ from app.main import create_app  # noqa: E402
 pytestmark = pytest.mark.api
 
 PROD_DB = "postgresql+psycopg://u:p@db.example.com/parttrail?sslmode=require"
-PROD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()  # a fake key for tests
+PROD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()  # fake keys for tests
+PROD_KEM = base64.urlsafe_b64encode(bytes(range(64))).decode()
+PROD_AUDIT = base64.urlsafe_b64encode(bytes(range(1, 33))).decode()
 
 
 SITE = "https://parttrail.app"
@@ -28,7 +30,13 @@ def client() -> TestClient:
 
 @pytest.fixture
 def prod_client() -> TestClient:
-    settings = Settings(environment="production", database_url=PROD_DB, data_key=PROD_KEY)
+    settings = Settings(
+        environment="production",
+        database_url=PROD_DB,
+        data_key=PROD_KEY,
+        kem_seed=PROD_KEM,
+        audit_signing_seed=PROD_AUDIT,
+    )
     return TestClient(create_app(settings), base_url=SITE)
 
 

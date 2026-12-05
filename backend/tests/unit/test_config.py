@@ -9,6 +9,8 @@ pytestmark = pytest.mark.unit
 
 PROD_DB = "postgresql+psycopg://u:p@db.example.com:5432/parttrail?sslmode=require"
 PROD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()
+PROD_KEM = base64.urlsafe_b64encode(bytes(range(64))).decode()
+PROD_AUDIT = base64.urlsafe_b64encode(bytes(range(1, 33))).decode()
 
 
 def prod(**overrides: object) -> Settings:
@@ -16,6 +18,8 @@ def prod(**overrides: object) -> Settings:
         "environment": "production",
         "database_url": PROD_DB,
         "data_key": PROD_KEY,
+        "kem_seed": PROD_KEM,
+        "audit_signing_seed": PROD_AUDIT,
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
@@ -107,6 +111,18 @@ class TestProductionSafety:
         with pytest.raises(ValidationError, match="PARTTRAIL_DATA_KEY"):
             Settings(environment="production", database_url=PROD_DB)
 
+    @pytest.mark.parametrize(
+        ("field", "env"),
+        [
+            ("kem_seed", "PARTTRAIL_KEM_SEED"),
+            ("audit_signing_seed", "PARTTRAIL_AUDIT_SIGNING_SEED"),
+        ],
+    )
+    def test_production_requires_real_pq_seeds(self, field: str, env: str) -> None:
+        defaults = Settings()
+        with pytest.raises(ValidationError, match=env):
+            prod(**{field: getattr(defaults, field).get_secret_value()})
+
     def test_production_refuses_localhost(self) -> None:
         with pytest.raises(ValidationError, match="localhost"):
             prod(base_domain="localhost")
@@ -129,6 +145,15 @@ class TestDataKey:
     def test_bad_keys_are_refused(self, key: str) -> None:
         with pytest.raises(ValidationError, match="data_key"):
             Settings(data_key=key)
+
+    def test_seeds_have_the_right_lengths(self) -> None:
+        s = Settings()
+        assert len(s.kem_seed_bytes) == 64
+        assert len(s.audit_signing_seed_bytes) == 32
+
+    def test_wrong_length_seed_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="kem_seed must decode to exactly 64"):
+            Settings(kem_seed=PROD_KEY)
 
     def test_key_never_appears_in_repr(self) -> None:
         assert PROD_KEY not in repr(Settings(data_key=PROD_KEY))

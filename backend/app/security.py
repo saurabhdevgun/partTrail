@@ -1,0 +1,72 @@
+"""Builds the encryption objects from settings, and re-seals stored secrets after a rotation."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+from sqlalchemy import Connection, text
+
+from app.core.config import Settings
+from app.core.crypto import Sealer
+from app.core.keyring import TenantCipher
+from app.core.pqc import AuditSigner, KeyWrapper, LocalRootKey
+from app.db.keystore import DbKeyStore
+
+
+def build_cipher(settings: Settings) -> TenantCipher:
+    # In production LocalRootKey is swapped for the cloud KMS adapter at go-live (Day 15).
+    root = LocalRootKey(settings.data_key_bytes)
+    return TenantCipher(
+        KeyWrapper(root, settings.kem_seed_bytes), legacy=Sealer(settings.data_key_bytes)
+    )
+
+
+def build_audit_signer(settings: Settings) -> AuditSigner:
+    return AuditSigner(settings.audit_signing_seed_bytes)
+
+
+@dataclass(frozen=True)
+class SealedColumn:
+    """A column holding sealed secrets, and how to rebuild each row's sealing context."""
+
+    table: str
+    column: str
+    key: str
+    context: Callable[[UUID, str], str]
+
+
+def totp_context(tenant_id: UUID, user_id: str) -> str:
+    return f"users.totp:{tenant_id}:{user_id}"
+
+
+# Every sealed column must be listed here so key rotation can re-seal it.
+SEALED_COLUMNS: tuple[SealedColumn, ...] = (
+    SealedColumn("users", "totp_secret_enc", "id", totp_context),
+)
+
+
+def reseal_tenant(conn: Connection, cipher: TenantCipher, tenant_id: UUID) -> int:
+    """Re-seal every stored secret under the newest company key. Returns how many changed."""
+    store = DbKeyStore(conn)
+    changed = 0
+    for col in SEALED_COLUMNS:
+        rows = conn.execute(
+            text(
+                f"SELECT {col.key} AS k, {col.column} AS v FROM {col.table} "  # noqa: S608
+                f"WHERE {col.column} IS NOT NULL FOR UPDATE"
+            )
+        ).all()
+        for row in rows:
+            sealed = bytes(row.v)
+            if not cipher.needs_reseal(store, tenant_id, sealed):
+                continue
+            context = col.context(tenant_id, str(row.k))
+            plain = cipher.open(store, tenant_id, sealed, context)
+            conn.execute(
+                text(f"UPDATE {col.table} SET {col.column} = :v WHERE {col.key} = :k"),  # noqa: S608
+                {"v": cipher.seal(store, tenant_id, plain, context), "k": row.k},
+            )
+            changed += 1
+    return changed

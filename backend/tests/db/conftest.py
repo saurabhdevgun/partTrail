@@ -16,7 +16,7 @@ import pytest
 
 IN_CI = bool(os.environ.get("CI"))
 if not IN_CI:
-    for module in ("sqlalchemy", "psycopg", "alembic"):
+    for module in ("sqlalchemy", "psycopg", "alembic", "fastapi"):
         pytest.importorskip(module, reason=f"{module} not installed")
 
 from alembic import command  # noqa: E402
@@ -44,6 +44,8 @@ TENANT_TABLES = (
     "audit_log",
     "sessions",
     "invites",
+    "tenant_keys",
+    "audit_anchors",
 )
 
 
@@ -179,6 +181,17 @@ def seed_tenant(engine: Engine, name: str) -> SeededTenant:
             ),
             {"t": tid, "u": user},
         )
+        conn.execute(
+            text("INSERT INTO tenant_keys (tenant_id, version, wrapped_key) VALUES (:t, 1, :w)"),
+            {"t": tid, "w": os.urandom(64)},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO audit_anchors (tenant_id, seq, hash, key_id, sig_ml_dsa, sig_ed25519)"
+                " VALUES (:t, 1, :h, 'seed', :m, :e)"
+            ),
+            {"t": tid, "h": os.urandom(32), "m": os.urandom(16), "e": os.urandom(16)},
+        )
     return SeededTenant(tid, slug, customer, vendor, item, sales_doc, purchase_doc)
 
 
@@ -190,3 +203,7 @@ def tenant_a(engine: Engine) -> SeededTenant:
 @pytest.fixture(scope="session")
 def tenant_b(engine: Engine) -> SeededTenant:
     return seed_tenant(engine, "Bolt Parts")
+
+
+# API fixtures shared by every test module in this folder.
+from .helpers import app, company, settings  # noqa: E402, F401

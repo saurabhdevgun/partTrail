@@ -16,9 +16,9 @@ from app.db.session import tenant_transaction
 
 from .deps import (
     AnySessionDep,
+    CipherDep,
     Email,
     EngineDep,
-    SealerDep,
     SettingsDep,
     SetupSessionDep,
     TenantDep,
@@ -136,7 +136,7 @@ def verify_code(
     auth: AnySessionDep,
     settings: SettingsDep,
     engine: EngineDep,
-    sealer: SealerDep,
+    cipher: CipherDep,
 ) -> LoginOut:
     if auth.session.mfa_state is not MfaState.PENDING:
         raise HTTPException(status.HTTP_409_CONFLICT, "You're already signed in.")
@@ -149,7 +149,7 @@ def verify_code(
         else:
             try:
                 service.check_totp(
-                    conn, sealer, auth.tenant.id, auth.session.user_id, body.code, ip=ip
+                    conn, cipher, auth.tenant.id, auth.session.user_id, body.code, ip=ip
                 )
             except AuthError as err:
                 error = err
@@ -204,11 +204,11 @@ def me(auth: AnySessionDep) -> MeOut:
 
 
 @router.post("/2fa/setup", response_model=TotpSetupOut)
-def totp_setup(auth: SetupSessionDep, engine: EngineDep, sealer: SealerDep) -> TotpSetupOut:
+def totp_setup(auth: SetupSessionDep, engine: EngineDep, cipher: CipherDep) -> TotpSetupOut:
     error: AuthError | None = None
     with tenant_transaction(engine, auth.tenant.id) as conn:
         try:
-            secret, uri = service.start_totp_setup(conn, sealer, auth.session)
+            secret, uri = service.start_totp_setup(conn, cipher, auth.session)
         except AuthError as err:
             error = err
     if error is not None:
@@ -224,7 +224,7 @@ def totp_enable(
     auth: SetupSessionDep,
     settings: SettingsDep,
     engine: EngineDep,
-    sealer: SealerDep,
+    cipher: CipherDep,
 ) -> LoginOut:
     if auth.session.totp_enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is already on.")
@@ -232,7 +232,7 @@ def totp_enable(
     error: AuthError | None = None
     with tenant_transaction(engine, auth.tenant.id) as conn:
         try:
-            service.enable_totp(conn, sealer, auth.session, body.code, ip=ip)
+            service.enable_totp(conn, cipher, auth.session, body.code, ip=ip)
         except AuthError as err:
             error = err
         else:

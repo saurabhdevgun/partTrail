@@ -8,13 +8,22 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import os
 import re
 from collections.abc import Mapping
 from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from app import __version__
 
@@ -22,6 +31,9 @@ ENV_PREFIX = "PARTTRAIL_"
 DEV_DATABASE_URL = "postgresql+psycopg://parttrail:parttrail@localhost:5432/parttrail"
 # Development-only key for sealing secrets at rest. Production refuses to start with it.
 DEV_DATA_KEY = base64.urlsafe_b64encode(b"parttrail-dev-key-NOT-A-SECRET!!").decode()
+# Development-only ML-KEM-768 seed (64 bytes) and audit signing seed (32 bytes).
+DEV_KEM_SEED = base64.urlsafe_b64encode(hashlib.sha512(b"parttrail-dev-kem").digest()).decode()
+DEV_AUDIT_SEED = base64.urlsafe_b64encode(hashlib.sha256(b"parttrail-dev-audit").digest()).decode()
 LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -42,7 +54,12 @@ class Settings(BaseModel):
     base_domain: str = "parttrail.app"
     allowed_origins: tuple[str, ...] = ()
     log_level: str = "INFO"
+    # Root key (AES-256) for wrapping. In production this is replaced by a cloud KMS key.
     data_key: SecretStr = SecretStr(DEV_DATA_KEY)
+    # ML-KEM-768 private key seed: second, post-quantum layer around every company's data key.
+    kem_seed: SecretStr = SecretStr(DEV_KEM_SEED)
+    # Seed for the ML-DSA-65 + Ed25519 keys that sign audit-log checkpoints.
+    audit_signing_seed: SecretStr = SecretStr(DEV_AUDIT_SEED)
     session_idle_minutes: int = Field(default=30, ge=5, le=24 * 60)
     session_absolute_hours: int = Field(default=12, ge=1, le=24 * 7)
     # Port the web app is served on, for links in emails and invites (local development only).
@@ -58,15 +75,16 @@ class Settings(BaseModel):
             raise ValueError("base_domain must be a bare domain such as parttrail.app")
         return value
 
-    @field_validator("data_key")
+    @field_validator("data_key", "kem_seed", "audit_signing_seed")
     @classmethod
-    def _check_data_key(cls, value: SecretStr) -> SecretStr:
+    def _check_key_material(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
+        expected = {"data_key": 32, "kem_seed": 64, "audit_signing_seed": 32}[info.field_name or ""]
         try:
             raw = base64.urlsafe_b64decode(value.get_secret_value().encode())
         except (binascii.Error, ValueError) as exc:
-            raise ValueError("data_key must be url-safe base64") from exc
-        if len(raw) != 32:
-            raise ValueError("data_key must decode to exactly 32 bytes")
+            raise ValueError(f"{info.field_name} must be url-safe base64") from exc
+        if len(raw) != expected:
+            raise ValueError(f"{info.field_name} must decode to exactly {expected} bytes")
         return value
 
     @field_validator("log_level")
@@ -100,6 +118,10 @@ class Settings(BaseModel):
             raise ValueError("DEBUG logging is not allowed in production")
         if self.data_key.get_secret_value() == DEV_DATA_KEY:
             raise ValueError("production needs PARTTRAIL_DATA_KEY set")
+        if self.kem_seed.get_secret_value() == DEV_KEM_SEED:
+            raise ValueError("production needs PARTTRAIL_KEM_SEED set")
+        if self.audit_signing_seed.get_secret_value() == DEV_AUDIT_SEED:
+            raise ValueError("production needs PARTTRAIL_AUDIT_SIGNING_SEED set")
         if self.base_domain == "localhost":
             raise ValueError("production cannot use localhost as base_domain")
         return self
@@ -118,6 +140,14 @@ class Settings(BaseModel):
     def data_key_bytes(self) -> bytes:
         return base64.urlsafe_b64decode(self.data_key.get_secret_value().encode())
 
+    @property
+    def kem_seed_bytes(self) -> bytes:
+        return base64.urlsafe_b64decode(self.kem_seed.get_secret_value().encode())
+
+    @property
+    def audit_signing_seed_bytes(self) -> bytes:
+        return base64.urlsafe_b64decode(self.audit_signing_seed.get_secret_value().encode())
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         """Build settings from PARTTRAIL_* variables (defaults fill the rest)."""
@@ -129,6 +159,8 @@ class Settings(BaseModel):
             "base_domain",
             "log_level",
             "data_key",
+            "kem_seed",
+            "audit_signing_seed",
             "session_idle_minutes",
             "session_absolute_hours",
             "public_port",

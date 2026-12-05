@@ -14,7 +14,9 @@ from sqlalchemy import Connection, text
 from app.auth.permissions import ROLES_REQUIRING_2FA, Role
 from app.core import passwords, tokens, totp
 from app.core.config import Settings
-from app.core.crypto import Sealer
+from app.core.keyring import TenantCipher
+from app.db.keystore import DbKeyStore
+from app.security import totp_context
 
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT = timedelta(minutes=15)
@@ -275,16 +277,19 @@ def rotate_session(
 # ---------------------------------------------------------------------------------------------
 
 
-def _totp_context(tenant_id: UUID, user_id: UUID) -> str:
-    return f"users.totp:{tenant_id}:{user_id}"
-
-
-def start_totp_setup(conn: Connection, sealer: Sealer, session: SessionInfo) -> tuple[str, str]:
+def start_totp_setup(
+    conn: Connection, cipher: TenantCipher, session: SessionInfo
+) -> tuple[str, str]:
     """Create a new secret (not active until confirmed). Returns (secret, otpauth URI)."""
     if session.totp_enabled:
         raise AuthError("already_enabled", "Two-step sign-in is already on.")
     secret = totp.new_secret()
-    sealed = sealer.seal(secret.encode(), _totp_context(session.tenant_id, session.user_id))
+    sealed = cipher.seal(
+        DbKeyStore(conn),
+        session.tenant_id,
+        secret.encode(),
+        totp_context(session.tenant_id, str(session.user_id)),
+    )
     conn.execute(
         text("UPDATE users SET totp_secret_enc = :s, totp_last_step = NULL WHERE id = :u"),
         {"s": sealed, "u": session.user_id},
@@ -294,7 +299,7 @@ def start_totp_setup(conn: Connection, sealer: Sealer, session: SessionInfo) -> 
 
 def check_totp(
     conn: Connection,
-    sealer: Sealer,
+    cipher: TenantCipher,
     tenant_id: UUID,
     user_id: UUID,
     code: str,
@@ -311,7 +316,15 @@ def check_totp(
     ).one()
     if row.totp_secret_enc is None:
         raise AuthError("no_secret", "Start two-step sign-in setup first.")
-    secret = sealer.open(bytes(row.totp_secret_enc), _totp_context(tenant_id, user_id)).decode()
+    store, context = DbKeyStore(conn), totp_context(tenant_id, str(user_id))
+    sealed = bytes(row.totp_secret_enc)
+    secret = cipher.open(store, tenant_id, sealed, context).decode()
+    if cipher.needs_reseal(store, tenant_id, sealed):
+        # Values from before Day 4, or from an older key version, move to the current key.
+        conn.execute(
+            text("UPDATE users SET totp_secret_enc = :s WHERE id = :u"),
+            {"s": cipher.seal(store, tenant_id, secret.encode(), context), "u": user_id},
+        )
     step = totp.verify(secret, code, last_used_step=row.totp_last_step)
     if step is None:
         register_failure(conn, tenant_id, user_id, row.failed_login_count, ip=ip)
@@ -323,9 +336,14 @@ def check_totp(
 
 
 def enable_totp(
-    conn: Connection, sealer: Sealer, session: SessionInfo, code: str, *, ip: str | None = None
+    conn: Connection,
+    cipher: TenantCipher,
+    session: SessionInfo,
+    code: str,
+    *,
+    ip: str | None = None,
 ) -> None:
-    check_totp(conn, sealer, session.tenant_id, session.user_id, code, ip=ip)
+    check_totp(conn, cipher, session.tenant_id, session.user_id, code, ip=ip)
     conn.execute(text("UPDATE users SET totp_enabled = true WHERE id = :u"), {"u": session.user_id})
     audit(conn, session.tenant_id, "2fa_enabled", actor=session.user_id, ip=ip)
 

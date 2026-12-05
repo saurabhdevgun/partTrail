@@ -18,7 +18,7 @@ from app.auth.permissions import Permission, can
 from app.auth.service import MfaState, SessionInfo, load_session
 from app.core import tokens
 from app.core.config import Environment, Settings
-from app.core.crypto import Sealer
+from app.core.keyring import TenantCipher
 from app.db.session import no_tenant_transaction, tenant_transaction
 from app.tenancy import UnknownHostError, parse_host
 
@@ -48,14 +48,14 @@ def get_engine(request: Request) -> Engine:
     return engine
 
 
-def get_sealer(request: Request) -> Sealer:
-    sealer: Sealer = request.app.state.sealer
-    return sealer
+def get_cipher(request: Request) -> TenantCipher:
+    cipher: TenantCipher = request.app.state.cipher
+    return cipher
 
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 EngineDep = Annotated[Engine, Depends(get_engine)]
-SealerDep = Annotated[Sealer, Depends(get_sealer)]
+CipherDep = Annotated[TenantCipher, Depends(get_cipher)]
 
 
 def client_ip(request: Request) -> str | None:

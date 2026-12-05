@@ -12,9 +12,9 @@ from pydantic import BaseModel
 from app.api import auth as auth_api
 from app.api import users as users_api
 from app.core.config import Settings, get_settings
-from app.core.crypto import Sealer
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.db.session import make_engine
+from app.security import build_audit_signer, build_cipher
 from app.tenancy import UnknownHostError, parse_host
 
 # Load balancers and uptime checks call these by IP address, so they skip the host check.
@@ -44,7 +44,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.engine = make_engine(settings)  # connects lazily, on first use
-    app.state.sealer = Sealer(settings.data_key_bytes)
+    app.state.cipher = build_cipher(settings)
+    app.state.audit_signer = build_audit_signer(settings)
 
     @app.middleware("http")
     async def only_our_hosts(
