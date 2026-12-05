@@ -6,8 +6,8 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | --- | --- | --- |
 | 1 | Repo, project layout, CI, linting, test setup, local Postgres | Done |
 | 2 | Database schema and row-level security | Done |
-| 3 | Sign-up, login, 2FA, roles, tenant from subdomain | Next |
-| 4 | Encryption and audit log | |
+| 3 | Sign-up, login, 2FA, roles, tenant from subdomain | Done |
+| 4 | Encryption and audit log | Next |
 | 5 | QuickBooks connect (OAuth) | |
 | 6 | Full history import | |
 | 7 | Ongoing sync (webhooks + CDC) | |

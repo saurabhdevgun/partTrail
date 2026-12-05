@@ -32,6 +32,22 @@ make test       # unit + API tests
 make e2e        # UI tests in a real browser (desktop + phone size)
 ```
 
+## Create a company
+
+Companies are created by the operator for now (self-serve sign-up comes later):
+
+```bash
+cd backend
+.venv/bin/python -m app.cli create-tenant --slug acme-trucks --name "Acme Trucks" \
+    --country CA --owner-email owner@acmetrucks.ca
+```
+
+It prints a one-time link (valid 7 days) for the owner to set a password. Owners must
+turn on two-step sign-in (an authenticator app) before they can use the app.
+
+For local development set `PARTTRAIL_BASE_DOMAIN=localhost` and `PARTTRAIL_PUBLIC_PORT=5173`,
+then open `http://acme-trucks.localhost:5173`.
+
 ## Status
 
 MVP build in progress. See `docs/plan.md` for the day-by-day plan.

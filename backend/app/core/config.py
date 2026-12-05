@@ -6,18 +6,22 @@ Production refuses to start with unsafe values instead of silently running insec
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 from collections.abc import Mapping
 from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import BaseModel, ConfigDict, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from app import __version__
 
 ENV_PREFIX = "PARTTRAIL_"
 DEV_DATABASE_URL = "postgresql+psycopg://parttrail:parttrail@localhost:5432/parttrail"
+# Development-only key for sealing secrets at rest. Production refuses to start with it.
+DEV_DATA_KEY = base64.urlsafe_b64encode(b"parttrail-dev-key-NOT-A-SECRET!!").decode()
 LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -38,13 +42,31 @@ class Settings(BaseModel):
     base_domain: str = "parttrail.app"
     allowed_origins: tuple[str, ...] = ()
     log_level: str = "INFO"
+    data_key: SecretStr = SecretStr(DEV_DATA_KEY)
+    session_idle_minutes: int = Field(default=30, ge=5, le=24 * 60)
+    session_absolute_hours: int = Field(default=12, ge=1, le=24 * 7)
+    # Port the web app is served on, for links in emails and invites (local development only).
+    public_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("base_domain")
     @classmethod
     def _check_domain(cls, value: str) -> str:
         value = value.strip().lower()
+        if value == "localhost":  # *.localhost subdomains work in browsers for development
+            return value
         if "://" in value or not _DOMAIN_RE.match(value):
             raise ValueError("base_domain must be a bare domain such as parttrail.app")
+        return value
+
+    @field_validator("data_key")
+    @classmethod
+    def _check_data_key(cls, value: SecretStr) -> SecretStr:
+        try:
+            raw = base64.urlsafe_b64decode(value.get_secret_value().encode())
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("data_key must be url-safe base64") from exc
+        if len(raw) != 32:
+            raise ValueError("data_key must decode to exactly 32 bytes")
         return value
 
     @field_validator("log_level")
@@ -76,18 +98,41 @@ class Settings(BaseModel):
             raise ValueError("production database_url must use sslmode=require or verify-full")
         if self.log_level == "DEBUG":
             raise ValueError("DEBUG logging is not allowed in production")
+        if self.data_key.get_secret_value() == DEV_DATA_KEY:
+            raise ValueError("production needs PARTTRAIL_DATA_KEY set")
+        if self.base_domain == "localhost":
+            raise ValueError("production cannot use localhost as base_domain")
         return self
 
     @property
     def is_production(self) -> bool:
         return self.environment is Environment.PRODUCTION
 
+    def public_url(self, slug: str) -> str:
+        """The web address of one company, e.g. https://acme-trucks.parttrail.app."""
+        scheme = "http" if self.base_domain == "localhost" else "https"
+        port = f":{self.public_port}" if self.public_port else ""
+        return f"{scheme}://{slug}.{self.base_domain}{port}"
+
+    @property
+    def data_key_bytes(self) -> bytes:
+        return base64.urlsafe_b64decode(self.data_key.get_secret_value().encode())
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         """Build settings from PARTTRAIL_* variables (defaults fill the rest)."""
         source = os.environ if env is None else env
         values: dict[str, object] = {}
-        for field in ("environment", "database_url", "base_domain", "log_level"):
+        for field in (
+            "environment",
+            "database_url",
+            "base_domain",
+            "log_level",
+            "data_key",
+            "session_idle_minutes",
+            "session_absolute_hours",
+            "public_port",
+        ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():
                 values[field] = raw.strip()

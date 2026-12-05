@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 from pydantic import ValidationError
 
@@ -6,6 +8,17 @@ from app.core.config import DEV_DATABASE_URL, Environment, Settings, get_setting
 pytestmark = pytest.mark.unit
 
 PROD_DB = "postgresql+psycopg://u:p@db.example.com:5432/parttrail?sslmode=require"
+PROD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()
+
+
+def prod(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "environment": "production",
+        "database_url": PROD_DB,
+        "data_key": PROD_KEY,
+    }
+    values.update(overrides)
+    return Settings(**values)  # type: ignore[arg-type]
 
 
 def test_defaults_are_development() -> None:
@@ -44,7 +57,7 @@ def test_secret_never_appears_in_repr() -> None:
     assert "hunter2" not in str(s.model_dump())
 
 
-@pytest.mark.parametrize("domain", ["https://parttrail.app", "not a domain", "localhost", ""])
+@pytest.mark.parametrize("domain", ["https://parttrail.app", "not a domain", "intranet", ""])
 def test_rejects_bad_base_domain(domain: str) -> None:
     with pytest.raises(ValidationError):
         Settings(base_domain=domain)
@@ -88,13 +101,48 @@ class TestProductionSafety:
 
     def test_production_forbids_debug_logging(self) -> None:
         with pytest.raises(ValidationError, match="DEBUG"):
-            Settings(environment="production", database_url=PROD_DB, log_level="DEBUG")
+            prod(log_level="DEBUG")
+
+    def test_production_requires_a_real_data_key(self) -> None:
+        with pytest.raises(ValidationError, match="PARTTRAIL_DATA_KEY"):
+            Settings(environment="production", database_url=PROD_DB)
+
+    def test_production_refuses_localhost(self) -> None:
+        with pytest.raises(ValidationError, match="localhost"):
+            prod(base_domain="localhost")
 
     @pytest.mark.parametrize("mode", ["require", "verify-full"])
     def test_valid_production_settings(self, mode: str) -> None:
-        url = PROD_DB.replace("require", mode)
-        s = Settings(environment="production", database_url=url)
+        s = prod(database_url=PROD_DB.replace("require", mode))
         assert s.is_production is True
+
+
+class TestDataKey:
+    def test_default_key_is_32_bytes(self) -> None:
+        assert len(Settings().data_key_bytes) == 32
+
+    def test_key_is_read_from_env(self) -> None:
+        s = Settings.from_env({"PARTTRAIL_DATA_KEY": PROD_KEY})
+        assert s.data_key_bytes == bytes(range(32))
+
+    @pytest.mark.parametrize("key", ["not base64!!", base64.urlsafe_b64encode(b"short").decode()])
+    def test_bad_keys_are_refused(self, key: str) -> None:
+        with pytest.raises(ValidationError, match="data_key"):
+            Settings(data_key=key)
+
+    def test_key_never_appears_in_repr(self) -> None:
+        assert PROD_KEY not in repr(Settings(data_key=PROD_KEY))
+
+
+def test_localhost_allowed_for_development() -> None:
+    assert Settings(base_domain="localhost").base_domain == "localhost"
+
+
+def test_session_lengths_from_env_and_bounds() -> None:
+    s = Settings.from_env({"PARTTRAIL_SESSION_IDLE_MINUTES": "45"})
+    assert s.session_idle_minutes == 45
+    with pytest.raises(ValidationError):
+        Settings(session_idle_minutes=1)
 
 
 def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:

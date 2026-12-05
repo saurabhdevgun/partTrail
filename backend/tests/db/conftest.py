@@ -42,6 +42,8 @@ TENANT_TABLES = (
     "purchase_lines",
     "payments",
     "audit_log",
+    "sessions",
+    "invites",
 )
 
 
@@ -156,6 +158,20 @@ def seed_tenant(engine: Engine, name: str) -> SeededTenant:
                 "VALUES (:t, 'customer_payment', :c, '2026-11-03', 90)"
             ),
             {"t": tid, "c": customer},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions (id_hash, tenant_id, user_id, csrf_hash, mfa_state, "
+                "expires_at) VALUES (:h, :t, :u, :c, 'complete', now() + interval '1 hour')"
+            ),
+            {"h": os.urandom(32), "t": tid, "u": user, "c": os.urandom(32)},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO invites (token_hash, tenant_id, email, role, expires_at) "
+                "VALUES (:h, :t, :e, 'viewer', now() + interval '1 day')"
+            ),
+            {"h": os.urandom(32), "t": tid, "e": f"invitee@{slug}.example.com"},
         )
         conn.execute(
             text(

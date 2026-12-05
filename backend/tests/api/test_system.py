@@ -14,16 +14,21 @@ from app.main import create_app  # noqa: E402
 pytestmark = pytest.mark.api
 
 PROD_DB = "postgresql+psycopg://u:p@db.example.com/parttrail?sslmode=require"
+PROD_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+
+SITE = "https://parttrail.app"
 
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app(Settings(environment="test")))
+    return TestClient(create_app(Settings(environment="test")), base_url=SITE)
 
 
 @pytest.fixture
 def prod_client() -> TestClient:
-    return TestClient(create_app(Settings(environment="production", database_url=PROD_DB)))
+    settings = Settings(environment="production", database_url=PROD_DB, data_key=PROD_KEY)
+    return TestClient(create_app(settings), base_url=SITE)
 
 
 def test_health_ok(client: TestClient) -> None:
@@ -69,8 +74,27 @@ def test_docs_hidden_in_production(prod_client: TestClient) -> None:
 
 def test_cors_only_for_listed_origins() -> None:
     app = create_app(Settings(environment="test", allowed_origins=("https://acme.parttrail.app",)))
-    c = TestClient(app)
+    c = TestClient(app, base_url=SITE)
     ok = c.get("/api/health", headers={"Origin": "https://acme.parttrail.app"})
     assert ok.headers["access-control-allow-origin"] == "https://acme.parttrail.app"
     bad = c.get("/api/health", headers={"Origin": "https://evil.example.com"})
     assert "access-control-allow-origin" not in bad.headers
+
+
+@pytest.mark.parametrize("host", ["evil.example.com", "parttrail.app.evil.com", "testserver"])
+def test_unknown_hosts_are_refused(host: str) -> None:
+    c = TestClient(create_app(Settings(environment="test")), base_url=f"https://{host}")
+    r = c.get("/api/version")
+    assert r.status_code == 400
+    assert r.headers["x-frame-options"] == "DENY"
+
+
+def test_health_answers_on_any_host() -> None:
+    c = TestClient(create_app(Settings(environment="test")), base_url="http://10.0.0.5:8080")
+    assert c.get("/api/health").status_code == 200
+
+
+def test_company_pages_need_a_company_address(client: TestClient) -> None:
+    # The bare domain is the public site: there is no company to sign in to.
+    r = client.post("/api/auth/login", json={"email": "a@b.co", "password": "x"})
+    assert r.status_code == 404
