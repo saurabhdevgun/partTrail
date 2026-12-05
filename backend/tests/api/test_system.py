@@ -1,3 +1,4 @@
+import base64
 import os
 
 import pytest
@@ -14,7 +15,7 @@ from app.main import create_app  # noqa: E402
 pytestmark = pytest.mark.api
 
 PROD_DB = "postgresql+psycopg://u:p@db.example.com/parttrail?sslmode=require"
-PROD_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+PROD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()  # a fake key for tests
 
 
 SITE = "https://parttrail.app"
