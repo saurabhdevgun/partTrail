@@ -78,6 +78,13 @@ class TestKeyWrapper:
         with pytest.raises(KeyWrapError):
             w.unwrap(bytes(wrapped), T1, 1)
 
+    def test_wrapped_key_too_short_inside_is_refused(self) -> None:
+        # A blob that passes the root layer but is too short to hold an ML-KEM ciphertext.
+        root = LocalRootKey(ROOT)
+        inner = root.encrypt(b"tiny", f"parttrail/tenant-dek/v1/{T1}/1")
+        with pytest.raises(KeyWrapError, match="damaged"):
+            wrapper().unwrap(b"\x01" + inner, T1, 1)
+
     @pytest.mark.parametrize(("root", "seed"), [(b"short", KEM_SEED), (ROOT, b"short")])
     def test_bad_key_material_is_refused(self, root: bytes, seed: bytes) -> None:
         with pytest.raises(ValueError):
@@ -172,6 +179,39 @@ class TestTenantCipher:
     def test_garbage_is_refused(self, value: bytes) -> None:
         with pytest.raises(SealError):
             cipher().open(MemoryKeyStore(), T1, value, "ctx")
+
+
+class BrokenStore(MemoryKeyStore):
+    """A store that silently drops writes, as a failing database might."""
+
+    def add(self, tenant_id: uuid.UUID, version: int, wrapped: bytes) -> bool:
+        return False
+
+
+class TestKeyStoreEdgeCases:
+    def test_store_that_cannot_save_a_key_is_an_error(self) -> None:
+        with pytest.raises(SealError, match="could not create"):
+            cipher().seal(BrokenStore(), T1, b"secret", "ctx")
+
+    def test_losing_a_race_to_create_a_key_uses_the_winners_key(self) -> None:
+        store = MemoryKeyStore()
+        first, second = cipher(), cipher()
+        sealed = first.seal(store, T1, b"secret", "ctx")
+        # The second process tries to add version 1 too; the store refuses the duplicate.
+        assert not store.add(T1, 1, b"other")
+        assert second.rotate(store, T1) == 2
+        assert second.open(store, T1, sealed, "ctx") == b"secret"
+
+    def test_duplicate_version_is_not_cached(self) -> None:
+        store = MemoryKeyStore()
+        c = cipher()
+        c.seal(store, T1, b"x", "ctx")
+        racing = MemoryKeyStore(dict(store.keys))
+        loser = cipher()
+        # latest() says nothing exists yet, so the loser picks version 1, which already exists.
+        racing.latest = lambda tenant_id: None  # type: ignore[method-assign]
+        assert loser.rotate(racing, T1) == 1
+        assert loser._cached(T1, 1) is None  # noqa: SLF001 - checking it kept no wrong key
 
 
 class TestAuditSigner:

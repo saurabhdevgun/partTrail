@@ -107,3 +107,25 @@ def test_company_pages_need_a_company_address(client: TestClient) -> None:
     # The bare domain is the public site: there is no company to sign in to.
     r = client.post("/api/auth/login", json={"email": "a@b.co", "password": "x"})
     assert r.status_code == 404
+
+
+def test_development_uses_plain_cookie_names() -> None:
+    from app.api.deps import cookie_names
+
+    dev = cookie_names(Settings(environment="development"))
+    assert (dev.session, dev.csrf, dev.secure) == ("pt_session", "pt_csrf", False)
+    live = cookie_names(Settings(environment="test"))
+    assert (live.session, live.secure) == ("__Host-pt_session", True)
+
+
+def test_tenant_lookup_refuses_unknown_hosts_on_its_own() -> None:
+    # The host middleware already blocks these; this checks the second line of defence.
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.api.deps import get_tenant
+
+    request = Request({"type": "http", "headers": [(b"host", b"evil.example.com")]})
+    with pytest.raises(HTTPException) as caught:
+        get_tenant(request, Settings(environment="test"), engine=None)  # type: ignore[arg-type]
+    assert caught.value.status_code == 400

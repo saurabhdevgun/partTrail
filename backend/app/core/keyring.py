@@ -84,10 +84,6 @@ class TenantCipher:
         with self._lock:
             self._cache[(tenant_id, version)] = (dek, time.monotonic() + self._cache_seconds)
 
-    def forget(self) -> None:
-        with self._lock:
-            self._cache.clear()
-
     def _key(self, store: KeyStore, tenant_id: UUID, version: int) -> bytes:
         dek = self._cached(tenant_id, version)
         if dek is None:

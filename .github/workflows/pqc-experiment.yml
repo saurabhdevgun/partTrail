@@ -1,0 +1,35 @@
+name: PQC experiment
+
+# Research only: tests NIST backup post-quantum algorithms (HQC, SLH-DSA) via liboqs.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - experiments/**
+      - .github/workflows/pqc-experiment.yml
+
+permissions:
+  contents: read
+
+jobs:
+  backup-algorithms:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build liboqs (with HQC and SLH-DSA)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q cmake ninja-build
+          git clone --depth 1 https://github.com/open-quantum-safe/liboqs.git
+          cmake -S liboqs -B liboqs/build -G Ninja -DBUILD_SHARED_LIBS=ON \
+            -DOQS_ENABLE_KEM_HQC=ON -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_INSTALL_PREFIX=$HOME/oqs
+          cmake --build liboqs/build --parallel
+          cmake --install liboqs/build
+      - name: Install Python packages
+        run: pip install liboqs-python "cryptography>=46"
+      - name: Run experiment
+        run: |
+          export OQS_INSTALL_PATH=$HOME/oqs LD_LIBRARY_PATH=$HOME/oqs/lib
+          python experiments/pqc_backup_algorithms.py

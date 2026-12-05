@@ -357,6 +357,15 @@ def test_cli_anchor_and_verify(
     assert "PROBLEMS FOUND" in capsys.readouterr().out
 
 
+def test_cli_anchors_every_company_when_no_slug_given(
+    company: Company, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    owner_with_2fa(company)
+    monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
+    assert cli_main(["anchor-audit"]) == 0
+    assert f"{company.slug}: signed up to entry" in capsys.readouterr().out
+
+
 def test_cli_unknown_company(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
     with pytest.raises(SystemExit, match="No company"):
