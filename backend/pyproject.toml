@@ -34,6 +34,7 @@ addopts = "-ra --strict-markers"
 markers = [
     "unit: fast tests with no database or network",
     "api: HTTP-level tests against the FastAPI app",
+    "db: tests that need a real Postgres database",
 ]
 
 [tool.coverage.run]

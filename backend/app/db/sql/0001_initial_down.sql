@@ -1,0 +1,27 @@
+-- Reverts 0001_initial_up.sql. Roles are cluster-wide and may serve other databases, so they stay.
+DROP VIEW IF EXISTS v_last_customer_price;
+DROP VIEW IF EXISTS v_price_history;
+DROP FUNCTION IF EXISTS create_tenant(text, text, char);
+DROP FUNCTION IF EXISTS tenant_id_for_realm(text);
+DROP FUNCTION IF EXISTS tenant_id_for_slug(text);
+DROP TABLE IF EXISTS audit_log;
+DROP FUNCTION IF EXISTS forbid_audit_change();
+DROP TABLE IF EXISTS payments;
+DROP TABLE IF EXISTS purchase_lines;
+DROP TABLE IF EXISTS purchase_documents;
+DROP TABLE IF EXISTS sales_lines;
+DROP TABLE IF EXISTS sales_documents;
+DROP TABLE IF EXISTS items;
+DROP TABLE IF EXISTS vendors;
+DROP TABLE IF EXISTS customers;
+DROP TABLE IF EXISTS sync_state;
+DROP TABLE IF EXISTS qbo_connections;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS tenants;
+DROP FUNCTION IF EXISTS touch_updated_at();
+DROP FUNCTION IF EXISTS current_tenant_id();
+DROP TYPE IF EXISTS payment_type;
+DROP TYPE IF EXISTS purchase_doc_type;
+DROP TYPE IF EXISTS sales_doc_type;
+DROP TYPE IF EXISTS item_type;
+DROP TYPE IF EXISTS user_role;

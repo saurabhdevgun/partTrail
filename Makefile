@@ -1,4 +1,4 @@
-.PHONY: setup db api web test test-backend test-frontend e2e lint
+.PHONY: setup db migrate api web test test-backend test-frontend e2e lint
 
 setup:            ## Install backend and frontend dependencies
 	cd backend && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
@@ -6,6 +6,9 @@ setup:            ## Install backend and frontend dependencies
 
 db:               ## Start local Postgres (needs Docker)
 	docker compose up -d db
+
+migrate:          ## Apply database migrations
+	cd backend && .venv/bin/alembic upgrade head
 
 api:              ## Run the API on http://localhost:8000
 	cd backend && .venv/bin/uvicorn app.main:create_app --factory --reload

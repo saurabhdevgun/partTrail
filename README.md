@@ -25,6 +25,7 @@ Needs Python 3.12+, Node 22+ and Docker.
 cp .env.example .env
 make setup      # install dependencies
 make db         # start Postgres
+make migrate    # create the tables
 make api        # API on http://localhost:8000
 make web        # web app on http://localhost:5173
 make test       # unit + API tests
