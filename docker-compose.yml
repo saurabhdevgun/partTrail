@@ -1,0 +1,20 @@
+# Local development database. Production uses Neon (managed Postgres with TLS).
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: parttrail
+      POSTGRES_PASSWORD: parttrail
+      POSTGRES_DB: parttrail
+    ports:
+      - "127.0.0.1:5432:5432"  # bound to this computer only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U parttrail"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
