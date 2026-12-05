@@ -14,7 +14,7 @@
     "e2e": "playwright test"
   },
   "dependencies": {
-    "preact": "^10.25.0"
+    "preact": "^11.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0",
