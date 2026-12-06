@@ -32,14 +32,15 @@ interface ImportStatus {
 
 function SyncPill() {
   const { data } = useApi<ImportStatus>("/api/integrations/quickbooks/import");
-  const [now, setNow] = useState(Date.now());
+  // Re-render each minute so "4 min ago" keeps counting; the time itself is read at render.
+  const [, setTick] = useState(0);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    const timer = setInterval(() => setTick((n) => n + 1), 60_000);
     return () => clearInterval(timer);
   }, []);
   if (!data) return null;
   const text = data.synced_up_to
-    ? `Synced ${ago(data.synced_up_to, now)}`
+    ? `Synced ${ago(data.synced_up_to)}`
     : "Not synced with QuickBooks yet";
   return (
     <span class="hidden md:inline-flex items-center gap-2 text-sm text-[#374151] bg-white border border-line rounded-full px-3 py-1.5 whitespace-nowrap">
