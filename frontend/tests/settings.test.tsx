@@ -222,7 +222,9 @@ describe("Settings: QuickBooks", () => {
     server(routes({ "/api/integrations/quickbooks": json({ detail: "Nope." }, 500), "/api/company": json({ detail: "Nope." }, 500),
                     "/api/users": json({ detail: "Nope." }, 500) }));
     render(signedIn(<Settings />));
-    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(3));
+    await waitFor(() =>
+      expect(screen.getAllByRole("alert").filter((a) => a.textContent === "Nope.")).toHaveLength(3),
+    );
   });
 });
 
