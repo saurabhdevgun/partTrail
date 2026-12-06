@@ -146,7 +146,7 @@ function PricesByCustomer({ part }: { part: PartDetail }) {
         <Empty>{typed ? `No customer matching “${typed}” has bought it.` : "No customer has bought this part yet."}</Empty>
       )}
       {data && data.length > 0 && (
-        <div class="overflow-x-auto">
+        <div class="overflow-x-auto relative">
           <table class="w-full text-[15px] min-w-[600px]" aria-busy={loading}>
             <thead>
               <tr class="text-left text-[13px] text-muted bg-[#fafafb] border-b border-line">

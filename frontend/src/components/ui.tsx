@@ -38,11 +38,13 @@ export function Icon({ name, size = 20, class: extra = "" }: {
   );
 }
 
+/** A white panel. It is `relative` so text kept only for screen readers (positioned out of the
+ * way) stays inside it instead of widening the page on phones. */
 export function Card(props: { children: ComponentChildren; class?: string; label?: string }) {
   return (
     <section
       aria-label={props.label}
-      class={`bg-white border border-line rounded-2xl shadow-[0_1px_2px_rgba(16,24,40,0.05)] ${props.class ?? ""}`}
+      class={`relative bg-white border border-line rounded-2xl shadow-[0_1px_2px_rgba(16,24,40,0.05)] ${props.class ?? ""}`}
     >
       {props.children}
     </section>
