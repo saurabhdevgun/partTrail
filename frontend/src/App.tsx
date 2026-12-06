@@ -1,42 +1,102 @@
-import { useEffect, useState } from "preact/hooks";
-import { checkHealth, type ServerStatus } from "./api";
+/** Who is signed in decides what is shown: sign-in, joining from an invitation, or the app. */
+import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { ApiError, api, onSignedOut } from "./lib/api";
+import { type Me, SessionProvider, sessionFor } from "./lib/auth";
+import { match, navigate, useLocation } from "./lib/router";
+import { AcceptInvite } from "./screens/AcceptInvite";
+import { Customer } from "./screens/Customer";
+import { Customers } from "./screens/Customers";
+import { ComingSoon, Home, NotFound } from "./screens/Placeholders";
+import { SignIn } from "./screens/SignIn";
 
-const STATUS_TEXT: Record<ServerStatus, string> = {
-  checking: "Checking connection…",
-  online: "Connected",
-  offline: "Can't reach the server",
-};
+type State =
+  | { kind: "loading" }
+  | { kind: "offline"; message: string }
+  | { kind: "signed_out" }
+  | { kind: "needs_code"; step: "code" | "setup" }
+  | { kind: "signed_in"; me: Me };
 
-const STATUS_COLOR: Record<ServerStatus, string> = {
-  checking: "bg-gray-400",
-  online: "bg-green-600",
-  offline: "bg-red-600",
-};
+function Screen() {
+  const location = useLocation();
+  const path = location.path.replace(/\/+$/, "") || "/";
+  if (path === "/") return <Home />;
+  if (path === "/customers") return <Customers />;
+  const customer = match("/customers/:id", path);
+  if (customer) return <Customer key={customer.id} id={customer.id} />;
+  if (path === "/parts" || match("/parts/:id", path)) return <ComingSoon section="parts" title="Parts" />;
+  if (path === "/settings") return <ComingSoon section="settings" title="Settings" />;
+  return <NotFound />;
+}
 
-export function App({ fetcher }: { fetcher?: typeof fetch }) {
-  const [status, setStatus] = useState<ServerStatus>("checking");
+export function App() {
+  const [state, setState] = useState<State>({ kind: "loading" });
+  const location = useLocation();
+
+  const load = useCallback(async () => {
+    try {
+      const me = await api<Me>("/api/auth/me", { expectSignedOut: true });
+      if (me.mfa_state === "complete") setState({ kind: "signed_in", me });
+      else setState({ kind: "needs_code", step: me.mfa_state === "setup_required" ? "setup" : "code" });
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) setState({ kind: "signed_out" });
+      else
+        setState({
+          kind: "offline",
+          message: reason instanceof ApiError ? reason.message : "Can't reach PartTrail.",
+        });
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    checkHealth(fetcher).then((s) => active && setStatus(s));
-    return () => {
-      active = false;
-    };
-  }, [fetcher]);
+    onSignedOut(() => setState({ kind: "signed_out" }));
+    if (location.path !== "/accept-invite") void load();
+  }, []);
 
-  return (
-    <div class="min-h-screen flex flex-col">
-      <header class="bg-[#1e3a5f] text-white px-4 py-3 flex items-center justify-between">
-        <h1 class="text-xl font-bold">PartTrail</h1>
-        <p class="flex items-center gap-2 text-sm" role="status" aria-live="polite">
-          <span class={`inline-block w-3 h-3 rounded-full ${STATUS_COLOR[status]}`} aria-hidden="true" />
-          {STATUS_TEXT[status]}
-        </p>
-      </header>
-      <main class="flex-1 p-4 max-w-3xl w-full mx-auto">
-        <h2 class="text-2xl font-semibold mb-2">Welcome</h2>
-        <p>Search parts, check the prices you gave each customer, and see today's money in and out.</p>
-      </main>
-    </div>
+  const signOut = useCallback(() => {
+    void api("/api/auth/logout", { method: "POST" })
+      .catch(() => undefined)
+      .finally(() => {
+        setState({ kind: "signed_out" });
+        navigate("/", { replace: true });
+      });
+  }, []);
+
+  const session = useMemo(
+    () => (state.kind === "signed_in" ? sessionFor(state.me, signOut) : null),
+    [state, signOut],
   );
+
+  if (location.path === "/accept-invite" && state.kind !== "signed_in" && state.kind !== "needs_code") {
+    return <AcceptInvite onJoined={() => void load()} />;
+  }
+  switch (state.kind) {
+    case "loading":
+      return (
+        <p role="status" class="min-h-screen grid place-items-center text-muted">
+          Loading PartTrail…
+        </p>
+      );
+    case "offline":
+      return (
+        <main class="min-h-screen grid place-items-center p-6 text-center">
+          <div>
+            <h1 class="font-display text-2xl font-bold mb-2">PartTrail</h1>
+            <p role="alert" class="mb-4">{state.message}</p>
+            <button type="button" class="text-accent font-semibold" onClick={() => void load()}>
+              Try again
+            </button>
+          </div>
+        </main>
+      );
+    case "signed_out":
+      return <SignIn onSignedIn={() => void load()} />;
+    case "needs_code":
+      return <SignIn key={state.step} startAt={state.step} onSignedIn={() => void load()} />;
+    case "signed_in":
+      return (
+        <SessionProvider session={session!}>
+          <Screen />
+        </SessionProvider>
+      );
+  }
 }

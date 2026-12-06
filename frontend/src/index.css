@@ -1,16 +1,39 @@
 @import "tailwindcss";
 
-/* Large, readable defaults: the people using this work on shop floors and phones. */
+/* The look of the approved v2 wireframes. Fonts are the device's own: no third-party requests,
+   and nothing extra to download on a phone in the yard. */
+@theme {
+  --color-canvas: #f7f7f8;
+  --color-line: #e6e6ea;
+  --color-ink: #111827;
+  --color-muted: #6b7280;
+  --color-accent: #2f55d4;
+  --color-accent-soft: #eef2ff;
+  --color-warn: #92400e;
+  --color-warn-soft: #fef3c7;
+  --color-danger: #991b1b;
+  --color-danger-soft: #fef2f2;
+  --color-ok: #166534;
+  --color-ok-soft: #f0fdf4;
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Space Grotesk", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
 :root {
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 17px;
+  font-family: var(--font-sans);
+  font-size: 16px;
   line-height: 1.5;
-  color: #1f2933;
-  background: #f5f7fa;
+  color: var(--color-ink);
+  background: var(--color-canvas);
+  -webkit-text-size-adjust: 100%;
+}
+
+a {
+  color: var(--color-accent);
 }
 
 :focus-visible {
-  outline: 3px solid #2563eb;
+  outline: 3px solid var(--color-accent);
   outline-offset: 2px;
 }
 

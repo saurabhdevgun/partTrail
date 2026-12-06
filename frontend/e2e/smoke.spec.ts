@@ -1,26 +1,91 @@
 import { expect, test } from "@playwright/test";
+import { fakeServer } from "./fake-server";
 
-test.describe("home page", () => {
-  test("shows the product name and a connection status", async ({ page }) => {
-    await page.route("**/api/health", (route) =>
-      route.fulfill({ json: { status: "ok" } }),
-    );
+test.describe("signing in", () => {
+  test("with a password and a code", async ({ page }) => {
+    await fakeServer(page, { signedIn: false, mfaRequired: true });
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: "PartTrail" })).toBeVisible();
-    await expect(page.getByRole("status")).toContainText("Connected");
+    await page.getByLabel("Email").fill("olive@acme.example");
+    await page.getByLabel("Password").fill("wrong");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("alert")).toHaveText("Wrong email or password.");
+
+    await page.getByLabel("Password").fill("correct horse battery");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByLabel("6-digit code").fill("123456");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("heading", { name: "Hello, Olive" })).toBeVisible();
+  });
+
+  test("and out again", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Account: Olive Grant" }).click();
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  });
+});
+
+test.describe("customers", () => {
+  test("search, open, and filter invoices by part number", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/customers");
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
+      await expect(page.getByText("Synced 4 min ago")).toBeVisible();
+    }
+    await page.getByLabel("Search customers by name, phone, email or city").fill("ridge");
+    await expect(page).toHaveURL(/q=ridge/);
+    await page.locator('a[href="/customers/c-58"]:visible').first().click();
+
+    await expect(page.getByRole("heading", { name: "Ridgeway Haulage" })).toBeVisible();
+    await expect(page.getByText("$6,120.00")).toBeVisible();
+    await page.getByLabel("Show only invoices with this part number").fill("bc3030");
+    await page.getByLabel("Show only invoices with this part number").press("Enter");
+    await expect(page.getByText("Last price for BC-3030")).toBeVisible();
+    await expect(page.getByText("1 of 2 invoices include BC-3030")).toBeVisible();
+    await expect(page).toHaveURL(/part=bc3030/);
+
+    // The filtered view survives a reload and Back.
+    await page.reload();
+    await expect(page.getByText("Last price for BC-3030")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText("Last price for BC-3030")).toHaveCount(0);
+  });
+
+  test("the search bar finds a customer", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/");
+    await page.getByRole("combobox").fill("maple");
+    await page.getByRole("option", { name: /Maple Freight/ }).click();
+    await expect(page).toHaveURL(/\/customers\/c-61$/);
+  });
+});
+
+test.describe("layout", () => {
+  for (const path of ["/", "/customers", "/customers/c-58?part=bc3030"]) {
+    test(`${path} fits the screen without sideways scrolling`, async ({ page }) => {
+      await fakeServer(page);
+      await page.goto(path);
+      await page.waitForLoadState("networkidle");
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    });
+  }
+
+  test("everything can be reached with the keyboard", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/customers");
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByRole("combobox")).toBeFocused();
   });
 
   test("explains when the server is down", async ({ page }) => {
-    await page.route("**/api/health", (route) => route.abort());
+    await page.route("**/api/**", (route) => route.abort());
     await page.goto("/");
-    await expect(page.getByRole("status")).toContainText("Can't reach the server");
-  });
-
-  test("fits the screen without sideways scrolling", async ({ page }) => {
-    await page.goto("/");
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    );
-    expect(overflow).toBeLessThanOrEqual(0);
+    await expect(page.getByRole("alert")).toContainText("Can't reach PartTrail");
   });
 });
