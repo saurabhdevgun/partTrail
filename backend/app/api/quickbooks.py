@@ -19,12 +19,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlencode
+from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
 from app.auth import service
 from app.auth.permissions import Permission
@@ -239,21 +240,8 @@ def disconnect(
 
 
 # ---------------------------------------------------------------------------------------------
-# Importing customers, vendors and parts
+# Importing everything from QuickBooks
 # ---------------------------------------------------------------------------------------------
-
-
-class EntityImportOut(BaseModel):
-    entity: str
-    fetched: int
-    inserted: int
-    updated: int
-    skipped: int
-
-
-class ImportOut(BaseModel):
-    results: list[EntityImportOut]
-    quickbooks_calls: int
 
 
 class EntityStateOut(BaseModel):
@@ -264,70 +252,95 @@ class EntityStateOut(BaseModel):
     last_error: str | None
 
 
-@router.get("/import", response_model=list[EntityStateOut])
-def import_status(auth: FullSessionDep, engine: EngineDep) -> list[EntityStateOut]:
+class ImportStatusOut(BaseModel):
+    running: bool
+    entities: list[EntityStateOut]
+
+
+@router.get("/import", response_model=ImportStatusOut)
+def import_status(auth: FullSessionDep, engine: EngineDep) -> ImportStatusOut:
     with tenant_transaction(engine, auth.tenant.id) as conn:
         states = importer.import_state(conn)
-    return [EntityStateOut(**vars(s)) for s in states]
+    return ImportStatusOut(
+        running=importer.is_running(engine, auth.tenant.id),
+        entities=[EntityStateOut(**vars(s)) for s in states],
+    )
 
 
-@router.post("/import", response_model=ImportOut)
-def run_import(
+@router.post("/import", status_code=status.HTTP_202_ACCEPTED)
+def start_import(
     request: Request,
+    background: BackgroundTasks,
     auth: OwnerDep,
     engine: EngineDep,
     cipher: CipherDep,
     oauth: OAuthDep,
     http: HttpDep,
-) -> ImportOut:
-    """Copy customers, vendors and parts from QuickBooks. Safe to run again: it updates."""
+) -> dict[str, bool]:
+    """Copy names, parts and every transaction from QuickBooks. Safe to run again: it updates.
+
+    Years of history can take minutes, so it runs after the response; GET /import shows
+    progress. The checks a person can act on (not connected, busy) answer right away.
+    """
     tenant_id = auth.tenant.id
     try:
         client = importer.open_client(engine, cipher, oauth, http, tenant_id)
-        results = importer.import_master_data(engine, tenant_id, client)
     except qbo.NotConnected as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "Connect QuickBooks first.") from exc
     except qbo.NeedsReconnect as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "QuickBooks needs to be connected again."
         ) from exc
-    except importer.ImportBusy as exc:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "An import is already running for this company."
-        ) from exc
     except IntuitUnavailable as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "QuickBooks sign-in is not answering. Try again."
         ) from exc
-    except QboApiError as exc:
+    if importer.is_running(engine, tenant_id):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "An import is already running for this company."
+        )
+    background.add_task(
+        run_import, engine, tenant_id, client, auth.session.user_id, client_ip(request)
+    )
+    return {"started": True}
+
+
+def run_import(
+    engine: Engine, tenant_id: UUID, client: QboClient, actor: UUID, ip: str | None
+) -> None:
+    """The import itself. Never raises: failures are saved in sync_state and the audit log."""
+    try:
+        results = importer.import_all(engine, tenant_id, client)
+    except importer.ImportBusy:
+        return  # another request started one between our check and now
+    except Exception as exc:  # recorded per entity by the importer; audit and stop
         with tenant_transaction(engine, tenant_id) as conn:
             service.audit(
                 conn,
                 tenant_id,
                 "quickbooks_import_failed",
-                actor=auth.session.user_id,
-                ip=client_ip(request),
-                details={"status": exc.status, "code": exc.code},
+                actor=actor,
+                ip=ip,
+                details={"error": type(exc).__name__, "quickbooks_calls": client.calls["read"]},
             )
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY,
-            "QuickBooks returned an error part way through. What was copied is kept; "
-            "running the import again continues where it left off.",
-        ) from exc
-
+        return
     with tenant_transaction(engine, tenant_id) as conn:
         service.audit(
             conn,
             tenant_id,
             "quickbooks_imported",
-            actor=auth.session.user_id,
-            ip=client_ip(request),
+            actor=actor,
+            ip=ip,
             details={
-                r.entity: {"inserted": r.inserted, "updated": r.updated, "skipped": r.skipped}
-                for r in results
+                "quickbooks_calls": client.calls["read"],
+                **{
+                    r.entity: {
+                        "inserted": r.inserted,
+                        "updated": r.updated,
+                        "skipped": r.skipped,
+                        "removed": r.removed,
+                    }
+                    for r in results
+                },
             },
         )
-    return ImportOut(
-        results=[EntityImportOut(**vars(r)) for r in results],
-        quickbooks_calls=client.calls["read"],
-    )

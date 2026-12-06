@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -181,3 +181,308 @@ class TestFieldChecks:
         assert mapping.nested({"a": {"b": 1}}, "a", "b") == 1
         assert mapping.nested({"a": 1}, "a", "b") is None
         assert mapping.nested({}, "a") is None
+
+
+# ---------------------------------------------------------------------------------------------
+# Transactions
+# ---------------------------------------------------------------------------------------------
+
+
+def invoice(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "Id": "204",
+        "SyncToken": "1",
+        "DocNumber": "INV-2041",
+        "TxnDate": "2026-11-28",
+        "DueDate": "2026-12-28",
+        "CustomerRef": {"value": "58", "name": "Ridgeway Haulage"},
+        "TotalAmt": 1240,
+        "Balance": 1240,
+        "TxnTaxDetail": {"TotalTax": 142.66},
+        "CurrencyRef": {"value": "CAD"},
+        "PrivateNote": "Called in by Mike",
+        "Line": [
+            {
+                "Id": "1",
+                "DetailType": "SalesItemLineDetail",
+                "Amount": 170,
+                "Description": "Brake chamber",
+                "SalesItemLineDetail": {
+                    "ItemRef": {"value": "11"},
+                    "Qty": 2,
+                    "UnitPrice": 85,
+                    "TaxCodeRef": {"value": "HST"},
+                },
+            },
+            {"DetailType": "SubTotalLineDetail", "Amount": 170},
+            {
+                "Id": "2",
+                "DetailType": "GroupLineDetail",
+                "GroupLineDetail": {
+                    "Line": [
+                        {
+                            "Id": "3",
+                            "DetailType": "SalesItemLineDetail",
+                            "Amount": 40,
+                            "SalesItemLineDetail": {"ItemRef": {"value": "12"}, "Qty": 1},
+                        },
+                        {"DetailType": "DescriptionOnly", "Description": "note"},
+                        "junk",
+                    ]
+                },
+            },
+            {"Id": "4", "DetailType": "DiscountLineDetail", "Amount": 10},
+            {"DetailType": "DescriptionOnly", "Description": "Thanks!"},
+            "junk",
+        ],
+    }
+    record.update(overrides)
+    return record
+
+
+class TestSalesDocument:
+    def test_invoice(self) -> None:
+        row = mapping.sales_document(invoice(), "invoice")
+        assert row is not None
+        lines = row.pop("lines")
+        assert set(row) == (set(mapping.SALES_DOC_COLUMNS) - {"customer_id"}) | {"customer_qbo_id"}
+        assert row["doc_number"] == "INV-2041"
+        assert row["customer_qbo_id"] == "58"
+        assert row["txn_date"] == date(2026, 11, 28)
+        assert row["due_date"] == date(2026, 12, 28)
+        assert row["total"] == Decimal("1240.00")
+        assert row["tax_total"] == Decimal("142.66")
+        assert row["balance"] == Decimal("1240.00")
+        assert row["currency"] == "CAD"
+        assert row["exchange_rate"] == Decimal(1)
+        assert row["memo"] == "Called in by Mike"
+
+        assert [(x["line_num"], x["item_qbo_id"], x["amount"]) for x in lines] == [
+            (1, "11", Decimal("170.00")),
+            (2, "12", Decimal("40.00")),
+            (3, None, Decimal("-10.00")),
+        ]
+        assert lines[0]["qty"] == Decimal("2.0000")
+        assert lines[0]["unit_price"] == Decimal("85.0000")
+        assert lines[0]["tax_code"] == "HST"
+        assert lines[2]["description"] == "Discount"
+        for line in lines:
+            assert set(line) == (set(mapping.SALES_LINE_COLUMNS) - {"item_id"}) | {"item_qbo_id"}
+
+    def test_sales_receipt_is_paid(self) -> None:
+        row = mapping.sales_document(invoice(Balance=99), "sales_receipt")
+        assert row is not None and row["balance"] == Decimal("0.00")
+
+    def test_credit_memo_uses_remaining_credit(self) -> None:
+        row = mapping.sales_document(invoice(RemainingCredit=25), "credit_memo")
+        assert row is not None and row["balance"] == Decimal("25.00")
+
+    @pytest.mark.parametrize("txn_date", [None, "", "28/11/2026", 20261128])
+    def test_skipped_without_a_date(self, txn_date: object) -> None:
+        assert mapping.sales_document(invoice(TxnDate=txn_date), "invoice") is None
+
+    def test_skipped_without_id(self) -> None:
+        assert mapping.sales_document(invoice(Id=None), "invoice") is None
+
+    def test_minimal(self) -> None:
+        row = mapping.sales_document({"Id": "1", "TxnDate": "2026-01-02"}, "invoice")
+        assert row is not None
+        assert row["lines"] == []
+        assert row["customer_qbo_id"] is None
+        assert row["currency"] is None  # the importer fills in the home currency
+        assert row["total"] == Decimal("0.00")
+
+    def test_odd_lines(self) -> None:
+        row = mapping.sales_document(
+            invoice(
+                Line=[
+                    {"DetailType": "SalesItemLineDetail", "SalesItemLineDetail": "x"},
+                    {"DetailType": "GroupLineDetail", "GroupLineDetail": None},
+                    {"DetailType": "GroupLineDetail", "GroupLineDetail": {"Line": "x"}},
+                ]
+            ),
+            "invoice",
+        )
+        assert row is not None
+        assert [(x["item_qbo_id"], x["amount"]) for x in row["lines"]] == [(None, Decimal("0.00"))]
+
+    def test_lines_not_a_list(self) -> None:
+        row = mapping.sales_document(invoice(Line={"oops": 1}), "invoice")
+        assert row is not None and row["lines"] == []
+
+
+class TestCurrency:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ({"value": "USD"}, "USD"),
+            ({"value": "usd"}, None),
+            ({"value": "DOLLARS"}, None),
+            ("USD", None),
+            (None, None),
+        ],
+    )
+    def test_currency(self, value: object, expected: str | None) -> None:
+        assert mapping.currency({"CurrencyRef": value}) == expected
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (1.3654, Decimal("1.36540000")),
+            (None, Decimal(1)),
+            (0, Decimal(1)),
+            (-2, Decimal(1)),
+            (10**10, Decimal(1)),
+            ("x", Decimal(1)),
+        ],
+    )
+    def test_exchange_rate(self, value: object, expected: Decimal) -> None:
+        assert mapping.exchange_rate({"ExchangeRate": value}) == expected
+
+
+def bill(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "Id": "77",
+        "TxnDate": "2026-11-18",
+        "DueDate": "2026-12-03",
+        "DocNumber": "FL-8812",
+        "VendorRef": {"value": "5", "name": "Fleetline Supply"},
+        "TotalAmt": 2150,
+        "Balance": 2150,
+        "Line": [
+            {
+                "Id": "1",
+                "DetailType": "ItemBasedExpenseLineDetail",
+                "Amount": 620,
+                "ItemBasedExpenseLineDetail": {
+                    "ItemRef": {"value": "11"},
+                    "Qty": 10,
+                    "UnitPrice": 62,
+                },
+            },
+            {
+                "Id": "2",
+                "DetailType": "AccountBasedExpenseLineDetail",
+                "Amount": 30,
+                "Description": "Freight",
+                "AccountBasedExpenseLineDetail": {"AccountRef": {"value": "9", "name": "Freight"}},
+            },
+            {"DetailType": "TaxLineDetail", "TaxLineDetail": {}},
+            {"DetailType": "ItemBasedExpenseLineDetail"},
+            {"DetailType": None},
+        ],
+    }
+    record.update(overrides)
+    return record
+
+
+class TestPurchaseDocument:
+    def test_bill(self) -> None:
+        row = mapping.purchase_document(bill(), "bill")
+        assert row is not None
+        lines = row.pop("lines")
+        assert set(row) == (set(mapping.PURCHASE_DOC_COLUMNS) - {"vendor_id"}) | {"vendor_qbo_id"}
+        assert row["vendor_qbo_id"] == "5"
+        assert row["payee_name"] == "Fleetline Supply"
+        assert row["payment_method"] is None
+        assert row["balance"] == Decimal("2150.00")
+        assert row["due_date"] == date(2026, 12, 3)
+        assert [(x["line_num"], x["item_qbo_id"], x["account_name"]) for x in lines] == [
+            (1, "11", None),
+            (2, None, "Freight"),
+        ]
+        assert lines[0]["unit_cost"] == Decimal("62.0000")
+        assert lines[1]["qty"] is None
+        for line in lines:
+            assert set(line) == (set(mapping.PURCHASE_LINE_COLUMNS) - {"item_id"}) | {"item_qbo_id"}
+
+    def test_vendor_credit(self) -> None:
+        row = mapping.purchase_document(bill(Balance=50), "vendor_credit")
+        assert row is not None and row["balance"] == Decimal("50.00")
+
+    def test_expense_paid_by_card(self) -> None:
+        row = mapping.purchase_document(
+            bill(
+                EntityRef={"value": "5", "type": "Vendor", "name": "Petro-Canada"},
+                PaymentType="CreditCard",
+                TotalAmt=269.62,
+                TxnTaxDetail={"TotalTax": 31.02},
+            ),
+            "expense",
+        )
+        assert row is not None
+        assert row["vendor_qbo_id"] == "5"
+        assert row["payee_name"] == "Petro-Canada"
+        assert row["payment_method"] == "credit_card"
+        assert row["balance"] == Decimal("0.00")
+        assert row["total"] == Decimal("269.62")
+        assert row["tax_total"] == Decimal("31.02")
+
+    def test_expense_to_someone_who_is_not_a_vendor(self) -> None:
+        row = mapping.purchase_document(
+            bill(EntityRef={"value": "3", "type": "Employee", "name": "Dev"}, PaymentType="Cash"),
+            "expense",
+        )
+        assert row is not None
+        assert row["vendor_qbo_id"] is None
+        assert row["payee_name"] == "Dev"
+        assert row["payment_method"] == "cash"
+
+    def test_expense_with_odd_payee(self) -> None:
+        row = mapping.purchase_document(bill(EntityRef="x", PaymentType=7), "expense")
+        assert row is not None
+        assert row["vendor_qbo_id"] is None and row["payment_method"] is None
+
+    def test_card_refund_is_negative(self) -> None:
+        row = mapping.purchase_document(
+            bill(Credit=True, PaymentType="CreditCard", TxnTaxDetail={"TotalTax": 3}), "expense"
+        )
+        assert row is not None
+        assert row["total"] == Decimal("-2150.00")
+        assert row["tax_total"] == Decimal("-3.00")
+        assert [x["amount"] for x in row["lines"]] == [Decimal("-620.00"), Decimal("-30.00")]
+
+    def test_skipped_without_a_date(self) -> None:
+        assert mapping.purchase_document(bill(TxnDate=None), "bill") is None
+
+
+class TestPayment:
+    def test_customer_payment(self) -> None:
+        row = mapping.payment(
+            {
+                "Id": "300",
+                "TxnDate": "2026-12-01",
+                "CustomerRef": {"value": "58"},
+                "TotalAmt": 610,
+                "PaymentMethodRef": {"value": "2", "name": "E-transfer"},
+            },
+            "customer_payment",
+        )
+        assert row is not None
+        assert set(row) == (set(mapping.PAYMENT_COLUMNS) - {"customer_id", "vendor_id"}) | {
+            "customer_qbo_id",
+            "vendor_qbo_id",
+        }
+        assert row["customer_qbo_id"] == "58" and row["vendor_qbo_id"] is None
+        assert row["payment_method"] == "E-transfer"
+        assert row["total"] == Decimal("610.00")
+
+    @pytest.mark.parametrize(
+        ("pay_type", "method"), [("Check", "cheque"), ("CreditCard", "credit_card"), (None, None)]
+    )
+    def test_bill_payment(self, pay_type: object, method: str | None) -> None:
+        row = mapping.payment(
+            {"Id": "9", "TxnDate": "2026-12-02", "VendorRef": {"value": "5"}, "PayType": pay_type},
+            "bill_payment",
+        )
+        assert row is not None
+        assert row["vendor_qbo_id"] == "5" and row["customer_qbo_id"] is None
+        assert row["payment_method"] == method
+
+    def test_skipped_without_a_date(self) -> None:
+        assert mapping.payment({"Id": "9"}, "customer_payment") is None
+
+
+@pytest.mark.parametrize("value", ["2026-02-30", "soon", None, 3])
+def test_bad_days(value: object) -> None:
+    assert mapping.day(value) is None

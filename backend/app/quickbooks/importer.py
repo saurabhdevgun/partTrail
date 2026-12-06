@@ -1,12 +1,15 @@
-"""One-time import of customers, vendors and parts from QuickBooks into our database.
+"""Full import from QuickBooks into our database: names and parts first, then every transaction.
 
-- Reads every record, inactive ones included, page by page (1,000 per QuickBooks call).
+- Reads every record page by page (1,000 per QuickBooks call), inactive names included.
 - Writes in batches, each in its own tenant transaction, so a large company never holds one
   long transaction open and a failure keeps what was already saved.
 - Upserts on the QuickBooks id, so running it again updates rows instead of duplicating them.
+  A transaction's lines are replaced as a whole each time.
+- Transactions deleted in QuickBooks are removed here once a full pass has finished
+  (QuickBooks deletes transactions outright; names are only ever made inactive).
 - Only one import per company runs at a time (a Postgres advisory lock, which works across
   every app server).
-- Records the outcome per entity in sync_state, which the settings page shows.
+- Records the outcome per kind of record in sync_state, which the settings page shows.
 """
 
 from __future__ import annotations
@@ -14,7 +17,9 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -40,18 +45,104 @@ class ImportBusy(Exception):
 
 
 @dataclass(frozen=True)
-class Entity:
-    key: str  # our table and the sync_state entity name
-    qbo_name: str
-    to_row: Callable[[dict[str, Any]], mapping.Row | None]
+class Ref:
+    """A QuickBooks reference in a mapped row, swapped for the id of our matching row."""
+
+    source: str  # key in the mapped row, e.g. "customer_qbo_id"
+    column: str  # our column, e.g. "customer_id"
+    table: str  # where to look it up, e.g. "customers"
+
+
+CUSTOMER = Ref("customer_qbo_id", "customer_id", "customers")
+VENDOR = Ref("vendor_qbo_id", "vendor_id", "vendors")
+
+
+@dataclass(frozen=True)
+class Lines:
+    table: str
     columns: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Entity:
+    key: str  # the sync_state entity name
+    qbo_name: str
+    table: str
+    to_row: Callable[[dict[str, Any]], mapping.Row | None]
+    columns: tuple[str, ...]
+    kind_column: str | None = None  # e.g. doc_type: part of the unique key and of reconcile
+    kind: str | None = None
+    refs: tuple[Ref, ...] = ()
+    lines: Lines | None = None
+
+    @property
+    def is_transaction(self) -> bool:
+        return self.kind_column is not None
+
+
+SALES_LINES = Lines("sales_lines", mapping.SALES_LINE_COLUMNS)
+PURCHASE_LINES = Lines("purchase_lines", mapping.PURCHASE_LINE_COLUMNS)
+
+
+def _sales(key: str, qbo_name: str, doc_type: str) -> Entity:
+    return Entity(
+        key,
+        qbo_name,
+        "sales_documents",
+        partial(mapping.sales_document, doc_type=doc_type),
+        mapping.SALES_DOC_COLUMNS,
+        kind_column="doc_type",
+        kind=doc_type,
+        refs=(CUSTOMER,),
+        lines=SALES_LINES,
+    )
+
+
+def _purchase(key: str, qbo_name: str, doc_type: str) -> Entity:
+    return Entity(
+        key,
+        qbo_name,
+        "purchase_documents",
+        partial(mapping.purchase_document, doc_type=doc_type),
+        mapping.PURCHASE_DOC_COLUMNS,
+        kind_column="doc_type",
+        kind=doc_type,
+        refs=(VENDOR,),
+        lines=PURCHASE_LINES,
+    )
+
+
+def _payment(key: str, qbo_name: str, payment_type: str) -> Entity:
+    return Entity(
+        key,
+        qbo_name,
+        "payments",
+        partial(mapping.payment, payment_type=payment_type),
+        mapping.PAYMENT_COLUMNS,
+        kind_column="payment_type",
+        kind=payment_type,
+        refs=(CUSTOMER, VENDOR),
+    )
+
+
 MASTER_DATA = (
-    Entity("customers", "Customer", mapping.customer, mapping.CUSTOMER_COLUMNS),
-    Entity("vendors", "Vendor", mapping.vendor, mapping.VENDOR_COLUMNS),
-    Entity("items", "Item", mapping.item, mapping.ITEM_COLUMNS),
+    Entity("customers", "Customer", "customers", mapping.customer, mapping.CUSTOMER_COLUMNS),
+    Entity("vendors", "Vendor", "vendors", mapping.vendor, mapping.VENDOR_COLUMNS),
+    Entity("items", "Item", "items", mapping.item, mapping.ITEM_COLUMNS),
 )
+TRANSACTIONS = (
+    _sales("invoices", "Invoice", "invoice"),
+    _sales("sales_receipts", "SalesReceipt", "sales_receipt"),
+    _sales("credit_memos", "CreditMemo", "credit_memo"),
+    _purchase("bills", "Bill", "bill"),
+    _purchase("expenses", "Purchase", "expense"),
+    _purchase("vendor_credits", "VendorCredit", "vendor_credit"),
+    _payment("customer_payments", "Payment", "customer_payment"),
+    _payment("bill_payments", "BillPayment", "bill_payment"),
+)
+# Names and parts first, so transactions can link to them.
+EVERYTHING = MASTER_DATA + TRANSACTIONS
+ENTITY_KEYS = tuple(e.key for e in EVERYTHING)
 
 
 @dataclass(frozen=True)
@@ -61,17 +152,41 @@ class EntityResult:
     inserted: int
     updated: int
     skipped: int
+    removed: int = 0
+
+
+# Table and column names below come only from the fixed entity lists above, never from input.
 
 
 def upsert_sql(entity: Entity) -> str:
     columns = ", ".join(entity.columns)
     values = ", ".join(f":{c}" for c in entity.columns)
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in entity.columns if c != "qbo_id")
-    # Table and column names come from the fixed MASTER_DATA list above, never from input.
+    keys = ("qbo_id", entity.kind_column)
+    conflict = ", ".join(c for c in ("tenant_id", entity.kind_column, "qbo_id") if c)
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in entity.columns if c not in keys)
     return (
-        f"INSERT INTO {entity.key} (tenant_id, {columns}) VALUES (:tenant_id, {values}) "  # noqa: S608
-        f"ON CONFLICT (tenant_id, qbo_id) DO UPDATE SET {updates}, updated_at = now() "
-        "RETURNING (xmax = 0) AS inserted"
+        f"INSERT INTO {entity.table} (tenant_id, {columns}) "  # noqa: S608
+        f"VALUES (:tenant_id, {values}) "
+        f"ON CONFLICT ({conflict}) DO UPDATE SET {updates}, updated_at = now() "
+        "RETURNING id, (xmax = 0) AS inserted"
+    )
+
+
+def lines_sql(lines: Lines) -> tuple[str, str]:
+    columns = ", ".join(lines.columns)
+    values = ", ".join(f":{c}" for c in lines.columns)
+    delete = f"DELETE FROM {lines.table} WHERE document_id = :document_id"  # noqa: S608
+    insert = (
+        f"INSERT INTO {lines.table} (tenant_id, document_id, {columns}) "  # noqa: S608
+        f"VALUES (:tenant_id, :document_id, {values})"
+    )
+    return delete, insert
+
+
+def reconcile_sql(entity: Entity) -> str:
+    return (
+        f"DELETE FROM {entity.table} WHERE {entity.kind_column} = :kind "  # noqa: S608
+        "AND qbo_id IS NOT NULL AND NOT (qbo_id = ANY(:seen))"
     )
 
 
@@ -91,6 +206,14 @@ def import_lock(engine: Engine, tenant_id: UUID) -> Iterator[None]:
             yield
         finally:
             conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+
+
+def is_running(engine: Engine, tenant_id: UUID) -> bool:
+    try:
+        with import_lock(engine, tenant_id):
+            return False
+    except ImportBusy:
+        return True
 
 
 def open_client(
@@ -119,19 +242,24 @@ def open_client(
     )
 
 
-def import_master_data(
+def import_all(
     engine: Engine,
     tenant_id: UUID,
     client: QboClient,
     *,
-    entities: tuple[Entity, ...] = MASTER_DATA,
+    entities: tuple[Entity, ...] = EVERYTHING,
     batch_size: int = BATCH_SIZE,
 ) -> list[EntityResult]:
     results = []
     with import_lock(engine, tenant_id):
+        with tenant_transaction(engine, tenant_id) as conn:
+            home_currency = conn.execute(
+                text("SELECT home_currency FROM tenants WHERE id = :t"), {"t": tenant_id}
+            ).scalar_one()
         for entity in entities:
+            run = _Run(engine, tenant_id, entity, batch_size, home_currency)
             try:
-                result = _import_entity(engine, tenant_id, client, entity, batch_size)
+                result = run.go(client)
             except Exception as exc:
                 _record(engine, tenant_id, entity.key, error=_describe(exc))
                 log.warning(
@@ -140,49 +268,104 @@ def import_master_data(
                 )
                 raise
             _record(engine, tenant_id, entity.key, count=result.fetched - result.skipped)
-            log.info(
-                "quickbooks.import.done",
-                extra={
-                    "entity": entity.key,
-                    "fetched": result.fetched,
-                    "inserted": result.inserted,
-                    "updated": result.updated,
-                    "skipped": result.skipped,
-                },
-            )
+            log.info("quickbooks.import.done", extra=vars(result))
             results.append(result)
     return results
 
 
-def _import_entity(
-    engine: Engine, tenant_id: UUID, client: QboClient, entity: Entity, batch_size: int
-) -> EntityResult:
-    sql = text(upsert_sql(entity))
-    fetched = inserted = updated = skipped = 0
-    batch: list[mapping.Row] = []
+@dataclass
+class _Run:
+    engine: Engine
+    tenant_id: UUID
+    entity: Entity
+    batch_size: int
+    home_currency: str
+    fetched: int = 0
+    inserted: int = 0
+    updated: int = 0
+    skipped: int = 0
+    seen: list[str] = field(default_factory=list)
+    batch: list[mapping.Row] = field(default_factory=list)
+    lookups: dict[str, dict[str, UUID]] = field(default_factory=dict)
 
-    def flush() -> None:
-        nonlocal inserted, updated
-        with tenant_transaction(engine, tenant_id) as conn:
-            for row in batch:
-                if conn.execute(sql, {"tenant_id": tenant_id, **row}).scalar_one():
-                    inserted += 1
+    def go(self, client: QboClient) -> EntityResult:
+        entity = self.entity
+        for table in {ref.table for ref in entity.refs} | ({"items"} if entity.lines else set()):
+            self.lookups[table] = self._lookup(table)
+        # Inactive names are hidden unless asked for; transactions have no such flag.
+        records = client.query_all(entity.qbo_name, include_inactive=not entity.is_transaction)
+        for record in records:
+            self.fetched += 1
+            if not isinstance(record, dict):
+                self.skipped += 1
+                continue
+            if qbo_id := mapping.text_value(record.get("Id"), mapping.SHORT_MAX):
+                self.seen.append(qbo_id)  # even if skipped below: never delete what we can't read
+            row = entity.to_row(record)
+            if row is None:
+                self.skipped += 1
+                continue
+            self.batch.append(row)
+            if len(self.batch) >= self.batch_size:
+                self._flush()
+        if self.batch:
+            self._flush()
+        removed = self._reconcile() if entity.is_transaction else 0
+        return EntityResult(
+            entity.key, self.fetched, self.inserted, self.updated, self.skipped, removed
+        )
+
+    def _lookup(self, table: str) -> dict[str, UUID]:
+        with tenant_transaction(self.engine, self.tenant_id) as conn:
+            rows = conn.execute(
+                text(f"SELECT qbo_id, id FROM {table} WHERE qbo_id IS NOT NULL")  # noqa: S608
+            ).all()
+        return {qbo_id: row_id for qbo_id, row_id in rows}
+
+    def _resolve(self, row: mapping.Row) -> mapping.Row:
+        for ref in self.entity.refs:
+            qbo_id = row.pop(ref.source, None)
+            row[ref.column] = self.lookups[ref.table].get(qbo_id) if qbo_id else None
+        if "currency" in row and row["currency"] is None:
+            row["currency"] = self.home_currency
+        return row
+
+    def _line(self, document_id: UUID, line: mapping.Row) -> mapping.Row:
+        item_qbo_id = line.pop("item_qbo_id", None)
+        line["item_id"] = self.lookups["items"].get(item_qbo_id) if item_qbo_id else None
+        return {"tenant_id": self.tenant_id, "document_id": document_id, **line}
+
+    def _flush(self) -> None:
+        upsert = text(upsert_sql(self.entity))
+        line_sql = lines_sql(self.entity.lines) if self.entity.lines else None
+        with tenant_transaction(self.engine, self.tenant_id) as conn:
+            for row in self.batch:
+                lines = row.pop("lines", [])
+                params = {"tenant_id": self.tenant_id, **self._resolve(row)}
+                document_id, inserted = conn.execute(upsert, params).one()
+                if inserted:
+                    self.inserted += 1
                 else:
-                    updated += 1
-        batch.clear()
+                    self.updated += 1
+                if line_sql is None:
+                    continue
+                delete, insert = line_sql
+                if not inserted:
+                    conn.execute(text(delete), {"document_id": document_id})
+                if lines:
+                    conn.execute(text(insert), [self._line(document_id, x) for x in lines])
+        self.batch.clear()
 
-    for record in client.query_all(entity.qbo_name, include_inactive=True):
-        fetched += 1
-        row = entity.to_row(record) if isinstance(record, dict) else None
-        if row is None:
-            skipped += 1
-            continue
-        batch.append(row)
-        if len(batch) >= batch_size:
-            flush()
-    if batch:
-        flush()
-    return EntityResult(entity.key, fetched, inserted, updated, skipped)
+    def _reconcile(self) -> int:
+        if self.fetched == 0:
+            # An empty answer is more likely a QuickBooks hiccup than every record deleted.
+            log.warning("quickbooks.import.empty", extra={"entity": self.entity.key})
+            return 0
+        with tenant_transaction(self.engine, self.tenant_id) as conn:
+            result = conn.execute(
+                text(reconcile_sql(self.entity)), {"kind": self.entity.kind, "seen": self.seen}
+            )
+        return int(result.rowcount)
 
 
 def _describe(exc: Exception) -> str:
@@ -202,40 +385,36 @@ def _record(
     error: str | None = None,
 ) -> None:
     with tenant_transaction(engine, tenant_id) as conn:
-        _save_state(conn, tenant_id, entity, count, error)
-
-
-def _save_state(
-    conn: Connection, tenant_id: UUID, entity: str, count: int | None, error: str | None
-) -> None:
-    if error is None:
-        conn.execute(
-            text(
-                "INSERT INTO sync_state (tenant_id, entity, last_full_import_at, last_attempt_at, "
-                "record_count, last_error) VALUES (:t, :e, now(), now(), :n, NULL) "
-                "ON CONFLICT (tenant_id, entity) DO UPDATE SET last_full_import_at = now(), "
-                "last_attempt_at = now(), record_count = :n, last_error = NULL, updated_at = now()"
-            ),
-            {"t": tenant_id, "e": entity, "n": count},
-        )
-    else:
-        conn.execute(
-            text(
-                "INSERT INTO sync_state (tenant_id, entity, last_attempt_at, last_error) "
-                "VALUES (:t, :e, now(), :err) "
-                "ON CONFLICT (tenant_id, entity) DO UPDATE SET last_attempt_at = now(), "
-                "last_error = :err, updated_at = now()"
-            ),
-            {"t": tenant_id, "e": entity, "err": error},
-        )
+        if error is None:
+            conn.execute(
+                text(
+                    "INSERT INTO sync_state (tenant_id, entity, last_full_import_at, "
+                    "last_attempt_at, record_count, last_error) "
+                    "VALUES (:t, :e, now(), now(), :n, NULL) "
+                    "ON CONFLICT (tenant_id, entity) DO UPDATE SET last_full_import_at = now(), "
+                    "last_attempt_at = now(), record_count = :n, last_error = NULL, "
+                    "updated_at = now()"
+                ),
+                {"t": tenant_id, "e": entity, "n": count},
+            )
+        else:
+            conn.execute(
+                text(
+                    "INSERT INTO sync_state (tenant_id, entity, last_attempt_at, last_error) "
+                    "VALUES (:t, :e, now(), :err) "
+                    "ON CONFLICT (tenant_id, entity) DO UPDATE SET last_attempt_at = now(), "
+                    "last_error = :err, updated_at = now()"
+                ),
+                {"t": tenant_id, "e": entity, "err": error},
+            )
 
 
 @dataclass(frozen=True)
 class EntityState:
     entity: str
     record_count: int | None
-    last_full_import_at: Any
-    last_attempt_at: Any
+    last_full_import_at: datetime | None
+    last_attempt_at: datetime | None
     last_error: str | None
 
 
@@ -243,7 +422,9 @@ def import_state(conn: Connection) -> list[EntityState]:
     rows = conn.execute(
         text(
             "SELECT entity, record_count, last_full_import_at, last_attempt_at, last_error "
-            "FROM sync_state WHERE entity IN ('customers', 'vendors', 'items') ORDER BY entity"
-        )
+            "FROM sync_state WHERE entity = ANY(:keys)"
+        ),
+        {"keys": list(ENTITY_KEYS)},
     ).all()
-    return [EntityState(*row) for row in rows]
+    order = {key: i for i, key in enumerate(ENTITY_KEYS)}
+    return sorted((EntityState(*row) for row in rows), key=lambda s: order[s.entity])
