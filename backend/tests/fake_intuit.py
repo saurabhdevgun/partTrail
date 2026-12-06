@@ -48,6 +48,7 @@ class FakeIntuit:
         self.requests: list[httpx.Request] = []
         self.api_script: list[httpx.Response | Exception] = []  # next API answers, in order
         self.token_endpoint_down = False
+        self.realm = ""  # convenience: the company a test set up
 
     # -- setup --------------------------------------------------------------------------------
 

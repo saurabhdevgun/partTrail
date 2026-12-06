@@ -225,6 +225,16 @@ class TestClient:
         assert err.value.message == "Token revoked"
         assert forced == [False, True]
 
+    def test_401_on_the_last_attempt_is_an_error(
+        self, fake: FakeIntuit, oauth: IntuitOAuth
+    ) -> None:
+        client, _, _ = connected(fake, oauth)
+        client._max_attempts = 1  # noqa: SLF001 - the refresh uses up the only attempt
+        fake.api_script = [fault(401, "AuthenticationFailed", "Token expired", "3200")]
+        with pytest.raises(QboApiError) as err:
+            client.company_info()
+        assert err.value.status == 401
+
     def test_network_errors_retry_then_fail(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
         client, slept, _ = connected(fake, oauth)
         fake.api_script = [httpx.ConnectError("down")] * 5

@@ -46,6 +46,7 @@ TENANT_TABLES = (
     "invites",
     "tenant_keys",
     "audit_anchors",
+    "oauth_states",
 )
 
 
@@ -180,6 +181,13 @@ def seed_tenant(engine: Engine, name: str) -> SeededTenant:
                 "INSERT INTO audit_log (tenant_id, actor_user_id, action) VALUES (:t, :u, 'seed')"
             ),
             {"t": tid, "u": user},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO oauth_states (state_hash, tenant_id, user_id, provider, expires_at) "
+                "VALUES (:h, :t, :u, 'quickbooks', now() + interval '10 minutes')"
+            ),
+            {"h": os.urandom(32), "t": tid, "u": user},
         )
         conn.execute(
             text("INSERT INTO tenant_keys (tenant_id, version, wrapped_key) VALUES (:t, 1, :w)"),

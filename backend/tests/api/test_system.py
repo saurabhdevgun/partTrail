@@ -141,3 +141,10 @@ def test_quickbooks_needs_server_keys() -> None:
     with pytest.raises(HTTPException) as caught:
         get_oauth(Settings(environment="test"), http=None)  # type: ignore[arg-type]
     assert caught.value.status_code == 503
+
+
+def test_shutdown_closes_connections() -> None:
+    app = create_app(Settings(environment="test"))
+    with TestClient(app, base_url=SITE) as c:
+        assert c.get("/api/health").status_code == 200
+    assert app.state.http.is_closed

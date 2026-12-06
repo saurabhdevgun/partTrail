@@ -40,8 +40,10 @@ BASE = "/api/integrations/quickbooks"
 
 @pytest.fixture
 def intuit(app: FastAPI) -> Iterator[FakeIntuit]:
+    # Each test gets its own QuickBooks company id: one can only ever link to one account.
     fake = FakeIntuit(redirect_uri=app.state.settings.qbo_callback_url)
-    fake.add_company(REALM, "Sandbox Trucks Ltd")
+    fake.realm = str(9130350000000000 + uuid.uuid4().int % 10**9)
+    fake.add_company(fake.realm, "Sandbox Trucks Ltd")
     previous = app.state.http
     app.state.http = fake.client()
     yield fake
@@ -63,8 +65,9 @@ def intuit_sends_back(app: FastAPI, state: str, **params: str) -> httpx.Response
 
 
 def connect(
-    app: FastAPI, owner: SignedIn, intuit: FakeIntuit, realm: str = REALM, **extra: str
+    app: FastAPI, owner: SignedIn, intuit: FakeIntuit, realm: str = "", **extra: str
 ) -> httpx.Response:
+    realm = realm or intuit.realm
     state = start(owner)
     bounce = intuit_sends_back(app, state, code=intuit.issue_code(realm), realmId=realm, **extra)
     assert bounce.status_code == 303, bounce.text
@@ -108,7 +111,7 @@ def test_callback_sends_browser_to_the_company_site(
 ) -> None:
     owner = owner_with_2fa(company)
     state = start(owner)
-    bounce = intuit_sends_back(app, state, code="abc", realmId=REALM)
+    bounce = intuit_sends_back(app, state, code="abc", realmId=intuit.realm)
     location = urlparse(bounce.headers["location"])
     assert location.netloc == f"{company.slug}.parttrail.app"
     assert location.path == f"{BASE}/finish"
@@ -147,7 +150,7 @@ def test_connecting_is_audited(
             ),
             {"t": company.tenant_id},
         ).one()
-    assert row.entity_id == REALM
+    assert row.entity_id == intuit.realm
     assert row.details == {"environment": "sandbox"}
 
 
@@ -184,7 +187,9 @@ def test_callback_refuses_unknown_company(app: FastAPI) -> None:
 def test_state_works_only_once(app: FastAPI, company: Company, intuit: FakeIntuit) -> None:
     owner = owner_with_2fa(company)
     state = start(owner)
-    bounce = intuit_sends_back(app, state, code=intuit.issue_code(REALM), realmId=REALM)
+    bounce = intuit_sends_back(
+        app, state, code=intuit.issue_code(intuit.realm), realmId=intuit.realm
+    )
     first = owner.client.get(bounce.headers["location"], follow_redirects=False)
     again = owner.client.get(bounce.headers["location"], follow_redirects=False)
     assert outcome(first) == {"connected": "1"}
@@ -202,7 +207,9 @@ def test_state_expires(app: FastAPI, company: Company, intuit: FakeIntuit, engin
             ),
             {"t": company.tenant_id},
         )
-    bounce = intuit_sends_back(app, state, code=intuit.issue_code(REALM), realmId=REALM)
+    bounce = intuit_sends_back(
+        app, state, code=intuit.issue_code(intuit.realm), realmId=intuit.realm
+    )
     finish = owner.client.get(bounce.headers["location"], follow_redirects=False)
     assert outcome(finish) == {"error": "expired"}
 
@@ -218,7 +225,9 @@ def test_another_persons_link_cannot_be_finished(
     other.post("/api/auth/2fa/enable", json={"code": code(secret)}, headers=csrf(r))
 
     state = start(owner)  # the first owner starts...
-    bounce = intuit_sends_back(app, state, code=intuit.issue_code(REALM), realmId=REALM)
+    bounce = intuit_sends_back(
+        app, state, code=intuit.issue_code(intuit.realm), realmId=intuit.realm
+    )
     finish = other.get(bounce.headers["location"], follow_redirects=False)  # ...someone else ends
     assert outcome(finish) == {"error": "wrong_user"}
     assert owner.client.get(BASE).json()["status"] == "disconnected"
@@ -232,7 +241,7 @@ def test_state_from_another_company_is_refused(
     forged = "some-other-co." + state.split(".", 1)[1]
     r = owner.client.get(
         f"{BASE}/finish",
-        params={"state": forged, "code": "x", "realmId": REALM},
+        params={"state": forged, "code": "x", "realmId": intuit.realm},
         follow_redirects=False,
     )
     assert outcome(r) == {"error": "expired"}
@@ -249,7 +258,7 @@ def test_user_says_no_at_intuit(app: FastAPI, company: Company, intuit: FakeIntu
 def test_missing_code_from_intuit(app: FastAPI, company: Company, intuit: FakeIntuit) -> None:
     owner = owner_with_2fa(company)
     state = start(owner)
-    bounce = intuit_sends_back(app, state, realmId=REALM)
+    bounce = intuit_sends_back(app, state, realmId=intuit.realm)
     finish = owner.client.get(bounce.headers["location"], follow_redirects=False)
     assert outcome(finish) == {"error": "failed"}
 
@@ -257,7 +266,7 @@ def test_missing_code_from_intuit(app: FastAPI, company: Company, intuit: FakeIn
 def test_code_rejected_by_intuit(app: FastAPI, company: Company, intuit: FakeIntuit) -> None:
     owner = owner_with_2fa(company)
     state = start(owner)
-    bounce = intuit_sends_back(app, state, code="made-up-code", realmId=REALM)
+    bounce = intuit_sends_back(app, state, code="made-up-code", realmId=intuit.realm)
     finish = owner.client.get(bounce.headers["location"], follow_redirects=False)
     assert outcome(finish) == {"error": "expired"}
 
@@ -296,8 +305,9 @@ def test_cannot_switch_to_a_different_quickbooks_company(
 ) -> None:
     owner = owner_with_2fa(company)
     connect(app, owner, intuit)
-    intuit.add_company("9130359999999999", "Another Books Inc")
-    result = connect(app, owner, intuit, realm="9130359999999999")
+    other_realm = str(int(intuit.realm) + 1)
+    intuit.add_company(other_realm, "Another Books Inc")
+    result = connect(app, owner, intuit, realm=other_realm)
     assert outcome(result) == {"error": "different_company"}
 
 
@@ -340,8 +350,8 @@ def test_expiring_access_token_is_refreshed(
     with tenant_transaction(engine, company.tenant_id) as conn:
         access = qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
     assert access is not None
-    assert access.realm_id == REALM
-    assert intuit.access_tokens[access.access_token] == REALM
+    assert access.realm_id == intuit.realm
+    assert intuit.access_tokens[access.access_token] == intuit.realm
     assert not (old_refresh & set(intuit.refresh_tokens))  # Intuit rotated the refresh token
     with tenant_transaction(engine, company.tenant_id) as conn:
         again = qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
