@@ -1,0 +1,347 @@
+"""Customers: the searchable list, one customer's numbers, and their invoices by part.
+
+Every query runs inside a tenant transaction, so row-level security limits it to one company.
+Pieces of SQL are only ever chosen from the fixed strings below; what people type is always a
+bound parameter.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import Connection, text
+
+from app.search import text as t
+
+Filter = Literal["all", "owes", "special_prices", "quiet"]
+Sort = Literal["relevance", "name", "owes", "last_purchase"]
+Status = Literal["all", "unpaid", "paid"]
+
+QUIET_DAYS = 90
+SALES_TYPES = "('invoice', 'sales_receipt')"
+
+# Per-customer numbers, computed once per query.
+_STATS = f"""
+stats AS (
+    SELECT customer_id,
+        max(txn_date) FILTER (WHERE doc_type IN {SALES_TYPES}) AS last_purchase,
+        coalesce(sum(total) FILTER (
+            WHERE doc_type IN {SALES_TYPES} AND txn_date >= date_trunc('year', current_date)
+        ), 0) - coalesce(sum(total) FILTER (
+            WHERE doc_type = 'credit_memo' AND txn_date >= date_trunc('year', current_date)
+        ), 0) AS sales_this_year,
+        count(*) FILTER (
+            WHERE doc_type IN {SALES_TYPES} AND txn_date >= date_trunc('year', current_date)
+        ) AS invoices_this_year,
+        coalesce(sum(balance) FILTER (
+            WHERE doc_type = 'invoice' AND due_date < current_date - 30
+        ), 0) AS overdue_30
+    FROM sales_documents
+    WHERE customer_id IS NOT NULL
+    GROUP BY customer_id
+),
+specials AS (
+    SELECT customer_id, count(*) AS special_prices, avg(diff_from_list_pct) AS avg_discount_pct
+    FROM v_last_customer_price
+    WHERE last_price < list_price
+    GROUP BY customer_id
+)"""
+
+_COLUMNS = """
+    c.id, c.display_name, c.company_name, c.email, c.phone, c.billing_city, c.billing_region,
+    c.balance, c.active, s.last_purchase,
+    coalesce(s.sales_this_year, 0) AS sales_this_year,
+    coalesce(s.invoices_this_year, 0) AS invoices_this_year,
+    coalesce(s.overdue_30, 0) AS overdue_30,
+    coalesce(sp.special_prices, 0) AS special_prices,
+    sp.avg_discount_pct"""
+
+_QUIET = f"(last_purchase IS NULL OR last_purchase < current_date - {QUIET_DAYS})"
+_FILTERS: dict[Filter, str] = {
+    "all": "true",
+    "owes": "balance > 0",
+    "special_prices": "special_prices > 0",
+    "quiet": _QUIET,
+}
+_SORTS: dict[Sort, str] = {
+    "relevance": "rank, lower(display_name), id",
+    "name": "lower(display_name), id",
+    "owes": "balance DESC, lower(display_name), id",
+    "last_purchase": "last_purchase DESC NULLS LAST, lower(display_name), id",
+}
+
+
+def _match(query: str | None) -> tuple[str, str, dict[str, Any]]:
+    """WHERE condition and rank expression for a typed search, with their parameters."""
+    if query is None:
+        return "true", "0", {}
+    params: dict[str, Any] = {"q": query, "pre": t.prefix(query), "has": t.contains(query)}
+    other = [
+        "c.email ILIKE :has ESCAPE '\\'",
+        "c.billing_city ILIKE :has ESCAPE '\\'",
+    ]
+    digits = t.phone_digits(query)
+    if digits:
+        params["digits"] = f"%{digits}%"
+        other.append("regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') LIKE :digits")
+    others = " OR ".join(other)
+    names = "c.display_name ILIKE :has ESCAPE '\\' OR c.company_name ILIKE :has ESCAPE '\\'"
+    fuzzy = "similarity(c.display_name, :q) >= 0.3"
+    condition = f"({names} OR {others} OR {fuzzy})"
+    rank = (
+        "CASE WHEN c.display_name ILIKE :pre ESCAPE '\\' THEN 0 "
+        f"WHEN {names} THEN 1 WHEN {others} THEN 2 ELSE 3 END"
+    )
+    return condition, rank, params
+
+
+def _base(query: str | None, include_inactive: bool) -> tuple[str, dict[str, Any]]:
+    condition, rank, params = _match(query)
+    active = "true" if include_inactive else "c.active"
+    sql = (
+        f"WITH {_STATS}, base AS (SELECT {_COLUMNS}, {rank} AS rank "
+        "FROM customers c LEFT JOIN stats s ON s.customer_id = c.id "
+        "LEFT JOIN specials sp ON sp.customer_id = c.id "
+        f"WHERE {condition} AND {active})"
+    )
+    return sql, params
+
+
+@dataclass(frozen=True)
+class CustomerPage:
+    rows: list[dict[str, Any]]
+    total: int
+    counts: dict[Filter, int]
+
+
+def list_customers(
+    conn: Connection,
+    *,
+    query: str | None,
+    filter_: Filter = "all",
+    sort: Sort = "relevance",
+    limit: int = 50,
+    offset: int = 0,
+    include_inactive: bool = False,
+) -> CustomerPage:
+    base, params = _base(t.clean(query), include_inactive)
+    rows = (
+        conn.execute(
+            text(
+                f"{base} SELECT *, count(*) OVER () AS total FROM base "
+                f"WHERE {_FILTERS[filter_]} ORDER BY {_SORTS[sort]} LIMIT :limit OFFSET :offset"
+            ),
+            {**params, "limit": limit, "offset": offset},
+        )
+        .mappings()
+        .all()
+    )
+    counts = (
+        conn.execute(
+            text(
+                f"{base} SELECT count(*) AS everyone, "
+                f"count(*) FILTER (WHERE {_FILTERS['owes']}) AS owes, "
+                f"count(*) FILTER (WHERE {_FILTERS['special_prices']}) AS special_prices, "
+                f"count(*) FILTER (WHERE {_FILTERS['quiet']}) AS quiet FROM base"
+            ),
+            params,
+        )
+        .mappings()
+        .one()
+    )
+    total = int(rows[0]["total"]) if rows else None
+    chips: dict[Filter, int] = {
+        "all": int(counts["everyone"]),
+        "owes": int(counts["owes"]),
+        "special_prices": int(counts["special_prices"]),
+        "quiet": int(counts["quiet"]),
+    }
+    if total is None:  # an empty page (past the end) still reports how many match
+        total = chips[filter_]
+    return CustomerPage([dict(r) for r in rows], total, chips)
+
+
+def get_customer(conn: Connection, customer_id: UUID) -> dict[str, Any] | None:
+    base, params = _base(None, include_inactive=True)
+    row = (
+        conn.execute(
+            text(f"{base} SELECT * FROM base WHERE id = :id"),
+            {**params, "id": customer_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    parts = conn.execute(
+        text(
+            "SELECT count(DISTINCT l.item_id) FROM sales_lines l "
+            "JOIN sales_documents d ON d.id = l.document_id "
+            f"WHERE d.customer_id = :id AND d.doc_type IN {SALES_TYPES}"
+        ),
+        {"id": customer_id},
+    ).scalar_one()
+    return {**row, "parts_bought": int(parts)}
+
+
+# ---------------------------------------------------------------------------------------------
+# A customer's invoices, optionally only those with a given part
+# ---------------------------------------------------------------------------------------------
+
+
+def parts_matching(conn: Connection, part: str) -> list[dict[str, Any]]:
+    """Items whose part number equals what was typed, ignoring case, spaces and dashes."""
+    key = t.part_key(part)
+    if not key:
+        return []
+    rows = (
+        conn.execute(
+            text(
+                "SELECT id, part_number, name, unit_price AS list_price FROM items "
+                "WHERE part_number_norm = :key ORDER BY active DESC, part_number, id"
+            ),
+            {"key": key},
+        )
+        .mappings()
+        .all()
+    )
+    return [dict(r) for r in rows]
+
+
+_STATUS: dict[Status, str] = {
+    "all": "true",
+    "unpaid": "d.balance > 0",
+    "paid": "d.balance = 0",
+}
+
+
+@dataclass(frozen=True)
+class InvoicePage:
+    rows: list[dict[str, Any]]
+    total: int  # matching every filter
+    all_total: int  # this customer's invoices and receipts, before filters
+
+
+def customer_invoices(
+    conn: Connection,
+    customer_id: UUID,
+    *,
+    item_ids: list[UUID] | None,
+    status: Status = "all",
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> InvoicePage:
+    """Invoices and sales receipts, newest first. With item_ids, only those that include one
+    of those parts, each with its matching lines."""
+    conditions = [
+        "d.customer_id = :customer",
+        f"d.doc_type IN {SALES_TYPES}",
+        _STATUS[status],
+    ]
+    params: dict[str, Any] = {"customer": customer_id, "limit": limit, "offset": offset}
+    if date_from:
+        conditions.append("d.txn_date >= :date_from")
+        params["date_from"] = date_from
+    if date_to:
+        conditions.append("d.txn_date <= :date_to")
+        params["date_to"] = date_to
+    if item_ids is not None:
+        conditions.append(
+            "EXISTS (SELECT 1 FROM sales_lines l WHERE l.document_id = d.id "
+            "AND l.item_id = ANY(:items))"
+        )
+        params["items"] = item_ids
+    where = " AND ".join(conditions)
+    rows = (
+        conn.execute(
+            text(
+                "SELECT d.id, d.doc_type::text AS doc_type, d.doc_number, d.txn_date, d.due_date, "
+                "d.total, d.balance, d.currency, count(*) OVER () AS total_count "
+                f"FROM sales_documents d WHERE {where} "
+                "ORDER BY d.txn_date DESC, d.doc_number DESC NULLS LAST, d.id "
+                "LIMIT :limit OFFSET :offset"
+            ),
+            params,
+        )
+        .mappings()
+        .all()
+    )
+    invoices = [dict(r) for r in rows]
+    if item_ids is not None and invoices:
+        lines = (
+            conn.execute(
+                text(
+                    "SELECT l.document_id, l.line_num, i.part_number, l.qty, l.unit_price, "
+                    "l.amount "
+                    "FROM sales_lines l JOIN items i ON i.id = l.item_id "
+                    "WHERE l.document_id = ANY(:docs) AND l.item_id = ANY(:items) "
+                    "ORDER BY l.line_num"
+                ),
+                {"docs": [r["id"] for r in invoices], "items": item_ids},
+            )
+            .mappings()
+            .all()
+        )
+        by_doc: dict[UUID, list[dict[str, Any]]] = {}
+        for line in lines:
+            by_doc.setdefault(line["document_id"], []).append(dict(line))
+        for invoice in invoices:
+            invoice["matching_lines"] = by_doc.get(invoice["id"], [])
+    all_total = conn.execute(
+        text(
+            "SELECT count(*) FROM sales_documents d "
+            f"WHERE d.customer_id = :customer AND d.doc_type IN {SALES_TYPES}"
+        ),
+        {"customer": customer_id},
+    ).scalar_one()
+    total = int(invoices[0]["total_count"]) if invoices else 0
+    if not invoices and offset:
+        total = int(
+            conn.execute(
+                text(f"SELECT count(*) FROM sales_documents d WHERE {where}"),
+                params,
+            ).scalar_one()
+        )
+    return InvoicePage(invoices, total, int(all_total))
+
+
+def part_summary(conn: Connection, customer_id: UUID, item_ids: list[UUID]) -> dict[str, Any]:
+    """What this customer paid for these parts: last price, how often, on average."""
+    row = (
+        conn.execute(
+            text(
+                "SELECT count(DISTINCT document_id) AS invoices, coalesce(sum(qty), 0) AS qty, "
+                "CASE WHEN sum(qty) > 0 THEN round(sum(qty * unit_price) / sum(qty), 4) END "
+                "AS average_price FROM v_price_history "
+                "WHERE customer_id = :customer AND item_id = ANY(:items)"
+            ),
+            {"customer": customer_id, "items": item_ids},
+        )
+        .mappings()
+        .one()
+    )
+    last = (
+        conn.execute(
+            text(
+                "SELECT unit_price AS last_price, list_price, diff_from_list_pct, txn_date, "
+                "doc_number, document_id FROM v_price_history "
+                "WHERE customer_id = :customer AND item_id = ANY(:items) "
+                "ORDER BY txn_date DESC, document_id DESC LIMIT 1"
+            ),
+            {"customer": customer_id, "items": item_ids},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return {
+        "invoices": int(row["invoices"]),
+        "qty": Decimal(row["qty"]),
+        "average_price": row["average_price"],
+        **(dict(last) if last else {}),
+    }
