@@ -181,7 +181,9 @@ def run(engine: Engine, tenant_id: UUID, sql: str) -> Table:
         conn.exec_driver_sql(f"SET LOCAL statement_timeout = '{TIMEOUT}'")
         conn.exec_driver_sql("SET LOCAL search_path = ai")
         # The raw cursor sends the text as is, so % in LIKE patterns needs no escaping.
-        with conn.connection.driver_connection.cursor() as cursor:
+        raw = conn.connection.driver_connection
+        assert raw is not None  # noqa: S101 - an open transaction always has one
+        with raw.cursor() as cursor:
             try:
                 cursor.execute(sql)
             except psycopg.errors.QueryCanceled as exc:
