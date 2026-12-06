@@ -614,3 +614,22 @@ def test_a_role_without_prices(
     assert {row["special_prices"] for row in body["customers"]} == {None}
     detail = get(owner, f"/api/customers/{customer_id(engine, company, '58')}")
     assert detail["average_discount_pct"] is None and detail["invoices_this_year"] is None
+
+
+def test_inactive_parts_on_request(owner: SignedIn, company: Company, engine: Engine) -> None:
+    with tenant_transaction(engine, company.tenant_id) as conn:
+        conn.execute(text("UPDATE items SET active = false WHERE qbo_id = '12'"))
+    assert "AD-9" not in numbers_of(get(owner, "/api/parts"))
+    assert "AD-9" in numbers_of(get(owner, "/api/parts", include_inactive="true"))
+
+
+def test_search_bar_without_inventory(owner: SignedIn, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api import lookups
+    from app.auth.permissions import Permission
+
+    real = lookups.can
+    monkeypatch.setattr(
+        lookups, "can", lambda role, p: p is not Permission.VIEW_INVENTORY and real(role, p)
+    )
+    body = get(owner, "/api/search", q="ridge")
+    assert body["parts"] == [] and names(body) == ["Ridgeway Haulage"]
