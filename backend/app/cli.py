@@ -28,6 +28,7 @@ from app.auth.permissions import Role
 from app.core.config import Settings
 from app.db.keystore import DbKeyStore
 from app.db.session import make_engine, no_tenant_transaction, tenant_transaction
+from app.quickbooks import retention
 from app.security import build_audit_signer, build_cipher, reseal_tenant
 
 
@@ -101,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
     anchor.add_argument("--slug")
     check = sub.add_parser("verify-audit", help="check the audit log was not changed")
     check.add_argument("--slug", required=True)
+    sub.add_parser(
+        "purge-disconnected",
+        help="delete QuickBooks data of companies disconnected over 30 days ago (run daily)",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "generate-secrets":
@@ -148,6 +153,22 @@ def _run(args: argparse.Namespace, settings: Settings, engine: Engine) -> int:
             with tenant_transaction(engine, tenant_id) as conn:
                 made = audit.anchor(conn, signer, tenant_id)
             print(f"{slug}: " + (f"signed up to entry {made.seq}." if made else "log is empty."))
+        return 0
+
+    if args.command == "purge-disconnected":
+        due = retention.due_for_purge(engine)
+        for tenant_id, slug in due:
+            with tenant_transaction(engine, tenant_id) as conn:
+                counts = retention.purge(conn)
+                service.audit(
+                    conn,
+                    tenant_id,
+                    "quickbooks_data_deleted",
+                    details={"reason": "retention_period_ended", **counts},
+                )
+            print(f"{slug}: deleted {sum(counts.values())} rows copied from QuickBooks.")
+        if not due:
+            print("Nothing to delete.")
         return 0
 
     # verify-audit

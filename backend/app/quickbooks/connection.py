@@ -18,7 +18,7 @@ from app.core import tokens
 from app.core.keyring import TenantCipher
 from app.db.keystore import DbKeyStore
 from app.quickbooks.oauth import IntuitAuthError, IntuitOAuth, IntuitUnavailable, TokenSet
-from app.security import qbo_access_context, qbo_refresh_context
+from app.security import RealmIndex, qbo_access_context, qbo_realm_context, qbo_refresh_context
 
 STATE_LIFETIME = timedelta(minutes=10)
 REFRESH_MARGIN = timedelta(minutes=5)
@@ -48,6 +48,10 @@ def access_context(tenant_id: UUID) -> str:
 
 def refresh_context(tenant_id: UUID) -> str:
     return qbo_refresh_context(tenant_id, "")
+
+
+def realm_context(tenant_id: UUID) -> str:
+    return qbo_realm_context(tenant_id, "")
 
 
 def now_utc() -> datetime:
@@ -110,56 +114,60 @@ def use_state(conn: Connection, secret: str, user_id: UUID) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
-def check_realm(conn: Connection, tenant_id: UUID, realm_id: str) -> None:
+def check_realm(conn: Connection, index: RealmIndex, tenant_id: UUID, realm_id: str) -> None:
     """One QuickBooks company belongs to one PartTrail account, and vice versa."""
+    realm_hash = index.digest(realm_id)
     owner = conn.execute(
-        text("SELECT tenant_id_for_realm(:r)"), {"r": realm_id}
+        text("SELECT tenant_id_for_realm(:r)"), {"r": realm_hash}
     ).scalar_one_or_none()
     if owner is not None and owner != tenant_id:
         raise ConnectError("other_account")
-    current = conn.execute(text("SELECT realm_id FROM qbo_connections")).scalar_one_or_none()
-    if current is not None and current != realm_id:
+    current = conn.execute(text("SELECT realm_hash FROM qbo_connections")).scalar_one_or_none()
+    if current is not None and bytes(current) != realm_hash:
         # Mixing two companies' books in one account would corrupt every report.
         raise ConnectError("different_company")
 
 
-def save_tokens(
+def save_connection(
     conn: Connection,
     cipher: TenantCipher,
+    index: RealmIndex,
     tenant_id: UUID,
     realm_id: str,
     environment: str,
     token_set: TokenSet,
     *,
-    user_id: UUID | None = None,
+    user_id: UUID,
 ) -> None:
+    """A new or renewed connection. Reconnecting stops the clock on deleting the data."""
     store = DbKeyStore(conn)
+    now = now_utc()
     conn.execute(
         text(
             """
-            INSERT INTO qbo_connections (tenant_id, realm_id, environment, access_token_enc,
-                refresh_token_enc, access_token_expires_at, refresh_token_expires_at, status,
-                connected_by, connected_at, last_refreshed_at)
-            VALUES (:t, :r, :env, :a, :rf, :aexp, :rexp, 'connected', :u, :now, :now)
+            INSERT INTO qbo_connections (tenant_id, realm_id_enc, realm_hash, environment,
+                access_token_enc, refresh_token_enc, access_token_expires_at,
+                refresh_token_expires_at, status, connected_by, connected_at, last_refreshed_at)
+            VALUES (:t, :realm, :rh, :env, :a, :rf, :aexp, :rexp, 'connected', :u, :now, :now)
             ON CONFLICT (tenant_id) DO UPDATE SET
-                realm_id = EXCLUDED.realm_id,
+                realm_id_enc = EXCLUDED.realm_id_enc,
+                realm_hash = EXCLUDED.realm_hash,
                 environment = EXCLUDED.environment,
                 access_token_enc = EXCLUDED.access_token_enc,
                 refresh_token_enc = EXCLUDED.refresh_token_enc,
                 access_token_expires_at = EXCLUDED.access_token_expires_at,
                 refresh_token_expires_at = EXCLUDED.refresh_token_expires_at,
                 status = 'connected',
-                connected_by = coalesce(EXCLUDED.connected_by, qbo_connections.connected_by),
-                connected_at = CASE
-                    WHEN EXCLUDED.connected_by IS NULL THEN qbo_connections.connected_at
-                    ELSE EXCLUDED.connected_at
-                END,
-                last_refreshed_at = EXCLUDED.last_refreshed_at
+                connected_by = EXCLUDED.connected_by,
+                connected_at = EXCLUDED.connected_at,
+                last_refreshed_at = EXCLUDED.last_refreshed_at,
+                disconnected_at = NULL
             """
         ),
         {
             "t": tenant_id,
-            "r": realm_id,
+            "realm": cipher.seal(store, tenant_id, realm_id.encode(), realm_context(tenant_id)),
+            "rh": index.digest(realm_id),
             "env": environment,
             "a": cipher.seal(
                 store, tenant_id, token_set.access_token.encode(), access_context(tenant_id)
@@ -170,6 +178,30 @@ def save_tokens(
             "aexp": token_set.access_expires_at,
             "rexp": token_set.refresh_expires_at,
             "u": user_id,
+            "now": now,
+        },
+    )
+
+
+def _store_refreshed(
+    conn: Connection, cipher: TenantCipher, tenant_id: UUID, token_set: TokenSet
+) -> None:
+    store = DbKeyStore(conn)
+    conn.execute(
+        text(
+            "UPDATE qbo_connections SET access_token_enc = :a, refresh_token_enc = :rf, "
+            "access_token_expires_at = :aexp, refresh_token_expires_at = :rexp, "
+            "last_refreshed_at = :now"
+        ),
+        {
+            "a": cipher.seal(
+                store, tenant_id, token_set.access_token.encode(), access_context(tenant_id)
+            ),
+            "rf": cipher.seal(
+                store, tenant_id, token_set.refresh_token.encode(), refresh_context(tenant_id)
+            ),
+            "aexp": token_set.access_expires_at,
+            "rexp": token_set.refresh_expires_at,
             "now": now_utc(),
         },
     )
@@ -179,27 +211,36 @@ def set_company_name(conn: Connection, name: str) -> None:
     conn.execute(text("UPDATE qbo_connections SET company_name = :n"), {"n": name[:200]})
 
 
+RETENTION = timedelta(days=30)
+
+
 @dataclass(frozen=True)
 class ConnectionInfo:
+    """What the settings page shows. The realmId is deliberately not part of it."""
+
     status: Status
-    realm_id: str | None = None
     environment: str | None = None
     company_name: str | None = None
     connected_at: datetime | None = None
+    data_deleted_after: datetime | None = None  # set while disconnected with data still kept
 
 
 def info(conn: Connection) -> ConnectionInfo:
     row = conn.execute(
         text(
-            "SELECT status, realm_id, environment, company_name, connected_at FROM qbo_connections"
+            "SELECT status, environment, company_name, connected_at, disconnected_at "
+            "FROM qbo_connections"
         )
     ).one_or_none()
     if row is None:
         return ConnectionInfo(status="disconnected")
     if row.status == "disconnected":
-        return ConnectionInfo(status="disconnected")
+        return ConnectionInfo(
+            status="disconnected", data_deleted_after=row.disconnected_at + RETENTION
+        )
+    deleted_after = row.disconnected_at + RETENTION if row.disconnected_at else None
     return ConnectionInfo(
-        row.status, row.realm_id, row.environment, row.company_name, row.connected_at
+        row.status, row.environment, row.company_name, row.connected_at, deleted_after
     )
 
 
@@ -226,7 +267,7 @@ def access_token(
     """
     row = conn.execute(
         text(
-            "SELECT realm_id, environment, status, access_token_enc, refresh_token_enc, "
+            "SELECT realm_id_enc, environment, status, access_token_enc, refresh_token_enc, "
             "access_token_expires_at FROM qbo_connections FOR UPDATE"
         )
     ).one_or_none()
@@ -235,12 +276,15 @@ def access_token(
     if row.status == "needs_reauth":
         raise NeedsReconnect
     store = DbKeyStore(conn)
+    realm_id = cipher.open(
+        store, tenant_id, bytes(row.realm_id_enc), realm_context(tenant_id)
+    ).decode()
     fresh_enough = row.access_token_expires_at - REFRESH_MARGIN > now_utc()
     if fresh_enough and not force_refresh:
         token = cipher.open(
             store, tenant_id, bytes(row.access_token_enc), access_context(tenant_id)
         )
-        return Access(row.realm_id, row.environment, token.decode())
+        return Access(realm_id, row.environment, token.decode())
 
     refresh = cipher.open(
         store, tenant_id, bytes(row.refresh_token_enc), refresh_context(tenant_id)
@@ -248,10 +292,17 @@ def access_token(
     try:
         new = oauth.refresh(refresh.decode())
     except IntuitAuthError:
-        conn.execute(text("UPDATE qbo_connections SET status = 'needs_reauth'"))
+        # Intuit no longer accepts us (disconnected from inside QuickBooks, or expired): this
+        # also starts the 30-day clock on deleting the copied data, until someone reconnects.
+        conn.execute(
+            text(
+                "UPDATE qbo_connections SET status = 'needs_reauth', "
+                "disconnected_at = coalesce(disconnected_at, now())"
+            )
+        )
         return None
-    save_tokens(conn, cipher, tenant_id, row.realm_id, row.environment, new)
-    return Access(row.realm_id, row.environment, new.access_token)
+    _store_refreshed(conn, cipher, tenant_id, new)
+    return Access(realm_id, row.environment, new.access_token)
 
 
 def disconnect(conn: Connection, cipher: TenantCipher, oauth: IntuitOAuth, tenant_id: UUID) -> bool:
@@ -272,7 +323,8 @@ def disconnect(conn: Connection, cipher: TenantCipher, oauth: IntuitOAuth, tenan
         text(
             "UPDATE qbo_connections SET status = 'disconnected', access_token_enc = NULL, "
             "refresh_token_enc = NULL, access_token_expires_at = NULL, "
-            "refresh_token_expires_at = NULL"
+            "refresh_token_expires_at = NULL, "
+            "disconnected_at = coalesce(disconnected_at, now())"
         )
     )
     return True

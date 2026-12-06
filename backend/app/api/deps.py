@@ -21,6 +21,7 @@ from app.core.config import Environment, Settings
 from app.core.keyring import TenantCipher
 from app.core.logs import user_var
 from app.db.session import no_tenant_transaction, tenant_transaction
+from app.security import RealmIndex
 from app.tenancy import UnknownHostError, parse_host
 
 _EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
@@ -57,6 +58,14 @@ def get_cipher(request: Request) -> TenantCipher:
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 EngineDep = Annotated[Engine, Depends(get_engine)]
 CipherDep = Annotated[TenantCipher, Depends(get_cipher)]
+
+
+def get_realm_index(request: Request) -> RealmIndex:
+    index: RealmIndex = request.app.state.realm_index
+    return index
+
+
+RealmIndexDep = Annotated[RealmIndex, Depends(get_realm_index)]
 
 
 def client_ip(request: Request) -> str | None:

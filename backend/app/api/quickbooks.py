@@ -31,7 +31,7 @@ from app.auth import service
 from app.auth.permissions import Permission
 from app.db.session import no_tenant_transaction, tenant_transaction
 from app.quickbooks import connection as qbo
-from app.quickbooks import importer
+from app.quickbooks import importer, retention
 from app.quickbooks.client import QboApiError, QboClient
 from app.quickbooks.oauth import IntuitAuthError, IntuitOAuth, IntuitUnavailable, TokenSet
 from app.tenancy import SLUG_RE
@@ -41,6 +41,7 @@ from .deps import (
     CipherDep,
     EngineDep,
     FullSessionDep,
+    RealmIndexDep,
     SettingsDep,
     client_ip,
     require,
@@ -85,6 +86,7 @@ class StatusOut(BaseModel):
     company_name: str | None
     environment: str | None
     connected_at: datetime | None
+    data_deleted_after: datetime | None
 
 
 @router.get("", response_model=StatusOut)
@@ -96,6 +98,7 @@ def connection_status(auth: FullSessionDep, engine: EngineDep) -> StatusOut:
         company_name=found.company_name,
         environment=found.environment,
         connected_at=found.connected_at,
+        data_deleted_after=found.data_deleted_after,
     )
 
 
@@ -144,6 +147,7 @@ def finish(
     settings: SettingsDep,
     engine: EngineDep,
     cipher: CipherDep,
+    realm_index: RealmIndexDep,
     oauth: OAuthDep,
     http: HttpDep,
     state: str = "",
@@ -171,7 +175,7 @@ def finish(
     # 2. Refuse a QuickBooks company that belongs elsewhere before using the code.
     with tenant_transaction(engine, auth.tenant.id) as conn:
         try:
-            qbo.check_realm(conn, auth.tenant.id, realm_id)
+            qbo.check_realm(conn, realm_index, auth.tenant.id, realm_id)
         except qbo.ConnectError as err:
             problem = err.code
     if problem:
@@ -187,9 +191,10 @@ def finish(
 
     # 4. Save, then fetch the company name for display (nice to have, never blocks connecting).
     with tenant_transaction(engine, auth.tenant.id) as conn:
-        qbo.save_tokens(
+        qbo.save_connection(
             conn,
             cipher,
+            realm_index,
             auth.tenant.id,
             realm_id,
             settings.qbo_environment,
@@ -205,7 +210,6 @@ def finish(
             "quickbooks_connected",
             actor=auth.session.user_id,
             entity="qbo_connection",
-            entity_id=realm_id,
             ip=client_ip(request),
             details={"environment": settings.qbo_environment},
         )
@@ -237,6 +241,41 @@ def disconnect(
             actor=auth.session.user_id,
             ip=client_ip(request),
         )
+
+
+class DeleteDataIn(BaseModel):
+    confirm: str  # the company's subdomain, typed by the owner
+
+
+@router.post("/delete-data")
+def delete_data(
+    body: DeleteDataIn, request: Request, auth: OwnerDep, engine: EngineDep
+) -> dict[str, int]:
+    """Delete everything copied from QuickBooks now, instead of 30 days after disconnecting."""
+    if body.confirm.strip().lower() != auth.tenant.slug:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Type your company's web address to confirm."
+        )
+    tenant_id = auth.tenant.id
+    with tenant_transaction(engine, tenant_id) as conn:
+        if qbo.info(conn).status == "connected":
+            raise HTTPException(status.HTTP_409_CONFLICT, "Disconnect QuickBooks first.")
+    try:
+        with importer.import_lock(engine, tenant_id), tenant_transaction(engine, tenant_id) as conn:
+            counts = retention.purge(conn)
+            service.audit(
+                conn,
+                tenant_id,
+                "quickbooks_data_deleted",
+                actor=auth.session.user_id,
+                ip=client_ip(request),
+                details={"reason": "owner_request", **counts},
+            )
+    except importer.ImportBusy as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "An import is running. Try again when it finishes."
+        ) from exc
+    return counts
 
 
 # ---------------------------------------------------------------------------------------------

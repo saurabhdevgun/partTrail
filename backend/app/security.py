@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
@@ -34,6 +36,28 @@ def build_log_redactor(settings: Settings) -> Redactor:
     return Redactor(key)
 
 
+class RealmIndex:
+    """A keyed fingerprint of a QuickBooks company id (realmId).
+
+    Intuit requires realmIds to be encrypted at rest, but webhooks and the one-company-one-account
+    rule must still find a connection by realmId. The id itself is sealed like a token; this
+    fingerprint is what gets looked up. Without the key, it cannot be reversed or guessed.
+    """
+
+    def __init__(self, key: bytes) -> None:
+        self._key = key
+
+    def digest(self, realm_id: str) -> bytes:
+        return hmac.new(self._key, realm_id.encode(), hashlib.sha256).digest()
+
+
+def build_realm_index(settings: Settings) -> RealmIndex:
+    key = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=b"parttrail/realm-index"
+    ).derive(settings.data_key_bytes)
+    return RealmIndex(key)
+
+
 def build_audit_signer(settings: Settings) -> AuditSigner:
     return AuditSigner(settings.audit_signing_seed_bytes)
 
@@ -60,11 +84,16 @@ def qbo_refresh_context(tenant_id: UUID, _key: str) -> str:
     return f"qbo.refresh:{tenant_id}"
 
 
+def qbo_realm_context(tenant_id: UUID, _key: str) -> str:
+    return f"qbo.realm:{tenant_id}"
+
+
 # Every sealed column must be listed here so key rotation can re-seal it.
 SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("users", "totp_secret_enc", "id", totp_context),
     SealedColumn("qbo_connections", "access_token_enc", "tenant_id", qbo_access_context),
     SealedColumn("qbo_connections", "refresh_token_enc", "tenant_id", qbo_refresh_context),
+    SealedColumn("qbo_connections", "realm_id_enc", "tenant_id", qbo_realm_context),
 )
 
 

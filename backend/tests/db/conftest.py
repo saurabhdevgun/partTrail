@@ -6,6 +6,7 @@ In CI (CI=true) a missing dependency or database fails the run instead of skippi
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from collections.abc import Iterator
@@ -85,6 +86,11 @@ class SeededTenant:
     purchase_doc_id: uuid.UUID
 
 
+def seed_realm_hash(slug: str) -> bytes:
+    """Stands in for the keyed realm fingerprint of a seeded company."""
+    return hashlib.sha256(f"realm-{slug}".encode()).digest()
+
+
 def create_tenant(engine: Engine, name: str) -> tuple[uuid.UUID, str]:
     slug = f"{name.lower().replace(' ', '-')}-{uuid.uuid4().hex[:8]}"
     with engine.begin() as conn:
@@ -109,10 +115,10 @@ def seed_tenant(engine: Engine, name: str) -> SeededTenant:
         )
         conn.execute(
             text(
-                "INSERT INTO qbo_connections (tenant_id, realm_id, environment) "
-                "VALUES (:t, :r, 'sandbox')"
+                "INSERT INTO qbo_connections (tenant_id, realm_id_enc, realm_hash, environment) "
+                "VALUES (:t, :enc, :h, 'sandbox')"
             ),
-            {"t": tid, "r": f"realm-{slug}"},
+            {"t": tid, "enc": os.urandom(40), "h": seed_realm_hash(slug)},
         )
         conn.execute(
             text("INSERT INTO sync_state (tenant_id, entity) VALUES (:t, 'Invoice')"), {"t": tid}

@@ -12,7 +12,13 @@ from sqlalchemy.exc import DBAPIError
 
 from app.db.session import no_tenant_transaction, tenant_transaction
 
-from .conftest import TENANT_TABLES, SeededTenant, alembic_config, create_tenant
+from .conftest import (
+    TENANT_TABLES,
+    SeededTenant,
+    alembic_config,
+    create_tenant,
+    seed_realm_hash,
+)
 
 pytestmark = pytest.mark.db
 
@@ -308,6 +314,6 @@ class TestPreLoginLookups:
     ) -> None:
         with no_tenant_transaction(engine) as conn:
             found = conn.execute(
-                text("SELECT tenant_id_for_realm(:r)"), {"r": f"realm-{tenant_a.slug}"}
+                text("SELECT tenant_id_for_realm(:r)"), {"r": seed_realm_hash(tenant_a.slug)}
             ).scalar_one()
         assert found == tenant_a.id

@@ -126,15 +126,20 @@ def test_tokens_are_sealed_with_the_company_key(
     with engine.connect() as conn:
         row = conn.execute(
             text(
-                "SELECT access_token_enc, refresh_token_enc FROM qbo_connections "
-                "WHERE tenant_id = :t"
+                "SELECT access_token_enc, refresh_token_enc, realm_id_enc, realm_hash "
+                "FROM qbo_connections WHERE tenant_id = :t"
             ),
             {"t": company.tenant_id},
         ).one()
-    for sealed in (bytes(row.access_token_enc), bytes(row.refresh_token_enc)):
+    sealed_values = (row.access_token_enc, row.refresh_token_enc, row.realm_id_enc)
+    for sealed in map(bytes, sealed_values):
         assert sealed[0] == 2
         assert not any(t.encode() in sealed for t in intuit.access_tokens)
         assert not any(t.encode() in sealed for t in intuit.refresh_tokens)
+        assert intuit.realm.encode() not in sealed
+    # Intuit requires the realmId encrypted at rest; lookups use a keyed fingerprint.
+    assert bytes(row.realm_hash) == app.state.realm_index.digest(intuit.realm)
+    assert intuit.realm.encode() not in bytes(row.realm_hash)
 
 
 def test_connecting_is_audited(
@@ -150,7 +155,7 @@ def test_connecting_is_audited(
             ),
             {"t": company.tenant_id},
         ).one()
-    assert row.entity_id == intuit.realm
+    assert row.entity_id is None  # the realmId never leaves the encrypted column
     assert row.details == {"environment": "sandbox"}
 
 
