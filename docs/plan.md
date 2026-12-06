@@ -18,6 +18,7 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 12 | Dashboard, Parts, Part and Settings screens | Done |
 | 13 | AI model layer (Claude, OpenAI, Gemini, Grok) + Phoenix tracing | Done |
 | 14 | Semantic router + guarded SQL assistant | Done |
+| 14b | Database per company; question filter (MiniLM + pgvector) with evaluation | Done |
 | 15 | Document intake: filename, OCR (no AI yet) | Next |
 | 16 | AI extraction + confirmed QuickBooks writes | |
 | 17 | Chat, upload and review screens | |

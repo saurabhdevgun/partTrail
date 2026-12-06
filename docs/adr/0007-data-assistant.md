@@ -7,6 +7,16 @@ Date: 2026-12-06. Status: accepted.
 The assistant answers with SQL over our own Postgres copy of the QuickBooks data, not with
 embeddings (RAG): the questions are about amounts, dates and counts, which SQL gets exactly right.
 
+0. **Filter** (`app/ai/question_filter.py`, added Day 14b). Before any AI call, the question
+   is embedded on our own server (all-MiniLM-L6-v2 via ONNX Runtime, pinned and checksummed)
+   and compared in pgvector with example questions. It is stopped with a fixed reply when it
+   is clearly nearest a blocked example (off topic, rule-breaking, a change request, small
+   talk), or when it is far from every allowed example outside a conversation. Measured on 250+
+   held-out questions (tests/db/test_eval_question_filter.py, gated in CI): 1.5% of real
+   questions wrongly stopped; 63% of off-topic, 68% of rule-breaking and all small talk stopped
+   at no AI cost. Change requests mostly pass (5%): a topic model can't tell "send Maple
+   Freight a reminder" from "show Maple Freight's invoices"; the router refuses them.
+   English only: questions in other languages are likely to be stopped as off topic.
 1. **Route.** One model call returns JSON: `data` (with SQL), `help`, `action`, `not_allowed`
    or `off_topic`. Only `data` goes further. `action`, `not_allowed` and `off_topic` get fixed
    replies, so the assistant can't be steered into general chat or into promising changes.
