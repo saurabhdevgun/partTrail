@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.api import auth as auth_api
+from app.api import quickbooks as quickbooks_api
 from app.api import users as users_api
 from app.core.config import Settings, get_settings
 from app.core.security_headers import SecurityHeadersMiddleware
@@ -35,7 +38,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     # API docs are useful in development but leak the API surface in production.
     docs = not settings.is_production
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        yield
+        application.state.http.close()
+        application.state.engine.dispose()
+
     app = FastAPI(
+        lifespan=lifespan,
         title=settings.app_name,
         version=settings.version,
         docs_url="/api/docs" if docs else None,
@@ -46,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = make_engine(settings)  # connects lazily, on first use
     app.state.cipher = build_cipher(settings)
     app.state.audit_signer = build_audit_signer(settings)
+    app.state.http = httpx.Client(follow_redirects=False)  # for Intuit; swapped out in tests
 
     @app.middleware("http")
     async def only_our_hosts(
@@ -82,4 +94,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_api.router)
     app.include_router(users_api.router)
+    app.include_router(quickbooks_api.router)
     return app

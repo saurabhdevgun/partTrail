@@ -7,6 +7,8 @@ from app.core.crypto import Sealer, SealError
 from app.core.keyring import MemoryKeyStore, TenantCipher
 from app.core.pqc import (
     KEM_CT_BYTES,
+    WRAP_V1_MLKEM768,
+    WRAP_V2_MLKEM1024,
     AuditSigner,
     AuditVerifier,
     HybridSignature,
@@ -36,12 +38,33 @@ class TestKeyWrapper:
         dek = w.new_data_key()
         assert w.unwrap(w.wrap(dek, T1, 1), T1, 1) == dek
 
-    def test_wrapped_key_holds_an_ml_kem_ciphertext_and_no_plain_key(self) -> None:
+    def test_new_keys_use_ml_kem_1024(self) -> None:
         w = wrapper()
         dek = w.new_data_key()
         wrapped = w.wrap(dek, T1, 1)
-        assert len(wrapped) > KEM_CT_BYTES + 32
+        assert wrapped[0] == WRAP_V2_MLKEM1024
+        # 1 format byte + 12 root nonce + 1568 ML-KEM-1024 ciphertext + 12 + 32 key + 2 tags
+        assert len(wrapped) == 1 + 12 + KEM_CT_BYTES[WRAP_V2_MLKEM1024] + 12 + 32 + 16 + 16
         assert dek not in wrapped
+
+    def test_keys_wrapped_with_ml_kem_768_still_open(self) -> None:
+        w = wrapper()
+        dek = w.new_data_key()
+        old = w.wrap(dek, T1, 1, fmt=WRAP_V1_MLKEM768)
+        assert old[0] == WRAP_V1_MLKEM768
+        assert len(old) == 1 + 12 + KEM_CT_BYTES[WRAP_V1_MLKEM768] + 12 + 32 + 16 + 16
+        assert w.unwrap(old, T1, 1) == dek
+
+    def test_format_byte_cannot_be_swapped(self) -> None:
+        w = wrapper()
+        wrapped = bytearray(w.wrap(w.new_data_key(), T1, 1))
+        wrapped[0] = WRAP_V1_MLKEM768
+        with pytest.raises(KeyWrapError):
+            w.unwrap(bytes(wrapped), T1, 1)
+
+    def test_unknown_format_is_refused(self) -> None:
+        with pytest.raises(KeyWrapError, match="unknown"):
+            wrapper().unwrap(b"\x09" + bytes(100), T1, 1)
 
     def test_wrapping_twice_gives_different_bytes(self) -> None:
         w = wrapper()
@@ -81,9 +104,9 @@ class TestKeyWrapper:
     def test_wrapped_key_too_short_inside_is_refused(self) -> None:
         # A blob that passes the root layer but is too short to hold an ML-KEM ciphertext.
         root = LocalRootKey(ROOT)
-        inner = root.encrypt(b"tiny", f"parttrail/tenant-dek/v1/{T1}/1")
+        inner = root.encrypt(b"tiny", f"parttrail/tenant-dek/v2/{T1}/1")
         with pytest.raises(KeyWrapError, match="damaged"):
-            wrapper().unwrap(b"\x01" + inner, T1, 1)
+            wrapper().unwrap(b"\x02" + inner, T1, 1)
 
     @pytest.mark.parametrize(("root", "seed"), [(b"short", KEM_SEED), (ROOT, b"short")])
     def test_bad_key_material_is_refused(self, root: bytes, seed: bytes) -> None:

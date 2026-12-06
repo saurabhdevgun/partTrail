@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping
 from enum import StrEnum
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -64,6 +65,12 @@ class Settings(BaseModel):
     session_absolute_hours: int = Field(default=12, ge=1, le=24 * 7)
     # Port the web app is served on, for links in emails and invites (local development only).
     public_port: int | None = Field(default=None, ge=1, le=65535)
+    # QuickBooks Online app keys (Intuit developer portal > Keys & credentials).
+    qbo_client_id: str = ""
+    qbo_client_secret: SecretStr = SecretStr("")
+    qbo_environment: Literal["sandbox", "production"] = "sandbox"
+    # Must exactly match a Redirect URI registered with Intuit. Default: <site>/api/...callback
+    qbo_redirect_uri: str = ""
 
     @field_validator("base_domain")
     @classmethod
@@ -124,17 +131,31 @@ class Settings(BaseModel):
             raise ValueError("production needs PARTTRAIL_AUDIT_SIGNING_SEED set")
         if self.base_domain == "localhost":
             raise ValueError("production cannot use localhost as base_domain")
+        if not self.qbo_client_id or not self.qbo_client_secret.get_secret_value():
+            raise ValueError("production needs PARTTRAIL_QBO_CLIENT_ID and _SECRET set")
         return self
 
     @property
     def is_production(self) -> bool:
         return self.environment is Environment.PRODUCTION
 
-    def public_url(self, slug: str) -> str:
-        """The web address of one company, e.g. https://acme-trucks.parttrail.app."""
+    def public_url(self, slug: str | None = None) -> str:
+        """A company's web address (https://acme-trucks.parttrail.app), or the main site's."""
         scheme = "http" if self.base_domain == "localhost" else "https"
         port = f":{self.public_port}" if self.public_port else ""
-        return f"{scheme}://{slug}.{self.base_domain}{port}"
+        host = f"{slug}.{self.base_domain}" if slug else self.base_domain
+        return f"{scheme}://{host}{port}"
+
+    @property
+    def qbo_configured(self) -> bool:
+        return bool(self.qbo_client_id and self.qbo_client_secret.get_secret_value())
+
+    @property
+    def qbo_callback_url(self) -> str:
+        # Intuit needs one fixed redirect address, so it lands on the main site, not a company's.
+        return self.qbo_redirect_uri or (
+            f"{self.public_url()}/api/integrations/quickbooks/callback"
+        )
 
     @property
     def data_key_bytes(self) -> bytes:
@@ -164,6 +185,10 @@ class Settings(BaseModel):
             "session_idle_minutes",
             "session_absolute_hours",
             "public_port",
+            "qbo_client_id",
+            "qbo_client_secret",
+            "qbo_environment",
+            "qbo_redirect_uri",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():

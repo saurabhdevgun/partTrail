@@ -26,7 +26,12 @@ SESSION_COOKIE = "__Host-pt_session"
 
 @pytest.fixture(scope="session")
 def settings() -> Settings:
-    return Settings(environment="test", database_url=DB_URL)
+    return Settings(
+        environment="test",
+        database_url=DB_URL,
+        qbo_client_id="test-client",
+        qbo_client_secret="test-secret",
+    )
 
 
 @pytest.fixture(scope="session")

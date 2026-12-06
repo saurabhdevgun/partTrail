@@ -8,7 +8,7 @@ Envelope encryption with no RSA or elliptic-curve step anywhere in the chain:
 
 ```
 root key (AES-256-GCM; cloud KMS key in production)
-  └─ wraps ─ ML-KEM-768 layer (FIPS 203): HKDF-SHA256 key from the KEM shared secret, AES-256-GCM
+  └─ wraps ─ ML-KEM-1024 layer (FIPS 203): HKDF-SHA256 key from the KEM shared secret, AES-256-GCM
        └─ wraps ─ company data key (AES-256, versioned, one row per version in tenant_keys)
             └─ seals ─ secrets (2FA seeds; QuickBooks tokens from Day 5)
 ```
@@ -39,3 +39,11 @@ Losing the data key or KEM seed makes encrypted values unreadable: keep an offli
 
 - Day 15: replace `LocalRootKey` with the cloud KMS adapter (AWS KMS ca-central-1).
 - Day 7: schedule `anchor-audit` hourly in the background worker.
+
+## Update 2026-12-05: ML-KEM-1024
+
+New company keys are wrapped with ML-KEM-1024 (wrap format 2), the strongest FIPS 203 parameter
+set. Keys wrapped with ML-KEM-768 (format 1) still open; `rotate-key` moves a company to format 2.
+HQC (NIST's backup KEM) and SLH-DSA were tested and work via liboqs (see `experiments/`), but HQC's
+standard is not final (expected 2027) and liboqs is for research, so they are not used yet. The
+format byte lets HQC be added as a second layer later without changing stored data.

@@ -3,14 +3,15 @@
 Key hierarchy (envelope encryption):
 
     root key (AES-256-GCM; a cloud KMS key in production)
-      └─ wraps ─ ML-KEM-768 layer (NIST FIPS 203)
+      └─ wraps ─ ML-KEM-1024 layer (NIST FIPS 203, highest security category)
            └─ wraps ─ each company's data key (AES-256, one per key version)
                 └─ seals ─ individual secrets (2FA seeds, QuickBooks tokens, ...)
 
 Nothing in this chain relies on RSA or elliptic curves, which a large quantum computer could
-break. AES-256 keeps about 128-bit strength against Grover's algorithm, and ML-KEM-768 is the
-NIST post-quantum key-encapsulation standard. A data key opens only with BOTH the root key and
-the ML-KEM private key, so a leak of one layer alone reveals nothing.
+break. AES-256 keeps about 128-bit strength against Grover's algorithm, and ML-KEM-1024 is the
+strongest parameter set of the NIST post-quantum key-encapsulation standard. A data key opens
+only with BOTH the root key and the ML-KEM private key, so a leak of one layer alone reveals
+nothing.
 
 Audit checkpoints are signed twice: ML-DSA-65 (FIPS 204, post-quantum) and Ed25519 (classical,
 widely audited). A checkpoint is valid only when both signatures verify.
@@ -30,8 +31,12 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa, mlkem
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-WRAP_VERSION = 1
-KEM_CT_BYTES = 1088
+# Format 1 used ML-KEM-768 (Day 4). Format 2 uses ML-KEM-1024 and is what new keys get.
+# Both stay readable, so keys wrapped earlier still open; rotate-key moves data to format 2.
+WRAP_V1_MLKEM768 = 1
+WRAP_V2_MLKEM1024 = 2
+WRAP_VERSION = WRAP_V2_MLKEM1024
+KEM_CT_BYTES = {WRAP_V1_MLKEM768: 1088, WRAP_V2_MLKEM1024: 1568}
 NONCE_BYTES = 12
 DEK_BYTES = 32
 
@@ -65,19 +70,25 @@ class LocalRootKey:
             raise KeyWrapError("root layer failed authentication") from exc
 
 
-def _context(tenant_id: UUID, version: int) -> str:
-    return f"parttrail/tenant-dek/v{WRAP_VERSION}/{tenant_id}/{version}"
+def _context(fmt: int, tenant_id: UUID, version: int) -> str:
+    return f"parttrail/tenant-dek/v{fmt}/{tenant_id}/{version}"
 
 
 class KeyWrapper:
-    """Wraps and unwraps company data keys with ML-KEM-768 inside the root key."""
+    """Wraps and unwraps company data keys with ML-KEM-1024 inside the root key."""
 
     def __init__(self, root: RootKey, kem_seed: bytes) -> None:
         if len(kem_seed) != 64:
             raise ValueError("ML-KEM seed must be 64 bytes")
         self._root = root
-        self._kem = mlkem.MLKEM768PrivateKey.from_seed_bytes(kem_seed)
-        self._kem_public = self._kem.public_key()
+        # One configured seed; each ML-KEM parameter set gets its own derived key pair.
+        seed_1024 = HKDF(
+            algorithm=hashes.SHA512(), length=64, salt=None, info=b"parttrail/ml-kem-1024"
+        ).derive(kem_seed)
+        self._kems: dict[int, mlkem.MLKEM768PrivateKey | mlkem.MLKEM1024PrivateKey] = {
+            WRAP_V1_MLKEM768: mlkem.MLKEM768PrivateKey.from_seed_bytes(kem_seed),
+            WRAP_V2_MLKEM1024: mlkem.MLKEM1024PrivateKey.from_seed_bytes(seed_1024),
+        }
 
     @staticmethod
     def _kek(shared_secret: bytes, context: str) -> bytes:
@@ -88,31 +99,33 @@ class KeyWrapper:
     def new_data_key(self) -> bytes:
         return os.urandom(DEK_BYTES)
 
-    def wrap(self, dek: bytes, tenant_id: UUID, version: int) -> bytes:
+    def wrap(self, dek: bytes, tenant_id: UUID, version: int, fmt: int = WRAP_VERSION) -> bytes:
         if len(dek) != DEK_BYTES:
             raise ValueError("data key must be 32 bytes")
-        context = _context(tenant_id, version)
-        shared_secret, kem_ct = self._kem_public.encapsulate()
+        context = _context(fmt, tenant_id, version)
+        shared_secret, kem_ct = self._kems[fmt].public_key().encapsulate()
         nonce = os.urandom(NONCE_BYTES)
         inner = (
             kem_ct
             + nonce
             + AESGCM(self._kek(shared_secret, context)).encrypt(nonce, dek, context.encode())
         )
-        return bytes([WRAP_VERSION]) + self._root.encrypt(inner, context)
+        return bytes([fmt]) + self._root.encrypt(inner, context)
 
     def unwrap(self, wrapped: bytes, tenant_id: UUID, version: int) -> bytes:
-        if not wrapped or wrapped[0] != WRAP_VERSION:
+        if not wrapped or wrapped[0] not in self._kems:
             raise KeyWrapError("unknown wrapped-key format")
-        context = _context(tenant_id, version)
+        fmt = wrapped[0]
+        context = _context(fmt, tenant_id, version)
         inner = self._root.decrypt(wrapped[1:], context)
-        if len(inner) < KEM_CT_BYTES + NONCE_BYTES + DEK_BYTES + 16:
+        ct_bytes = KEM_CT_BYTES[fmt]
+        if len(inner) < ct_bytes + NONCE_BYTES + DEK_BYTES + 16:
             raise KeyWrapError("wrapped key is damaged")
-        kem_ct = inner[:KEM_CT_BYTES]
-        nonce = inner[KEM_CT_BYTES : KEM_CT_BYTES + NONCE_BYTES]
-        body = inner[KEM_CT_BYTES + NONCE_BYTES :]
+        kem_ct = inner[:ct_bytes]
+        nonce = inner[ct_bytes : ct_bytes + NONCE_BYTES]
+        body = inner[ct_bytes + NONCE_BYTES :]
         try:
-            shared_secret = self._kem.decapsulate(kem_ct)
+            shared_secret = self._kems[fmt].decapsulate(kem_ct)
             return AESGCM(self._kek(shared_secret, context)).decrypt(nonce, body, context.encode())
         except (InvalidTag, ValueError) as exc:
             raise KeyWrapError("post-quantum layer failed authentication") from exc

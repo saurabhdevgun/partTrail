@@ -41,9 +41,19 @@ def totp_context(tenant_id: UUID, user_id: str) -> str:
     return f"users.totp:{tenant_id}:{user_id}"
 
 
+def qbo_access_context(tenant_id: UUID, _key: str) -> str:
+    return f"qbo.access:{tenant_id}"
+
+
+def qbo_refresh_context(tenant_id: UUID, _key: str) -> str:
+    return f"qbo.refresh:{tenant_id}"
+
+
 # Every sealed column must be listed here so key rotation can re-seal it.
 SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("users", "totp_secret_enc", "id", totp_context),
+    SealedColumn("qbo_connections", "access_token_enc", "tenant_id", qbo_access_context),
+    SealedColumn("qbo_connections", "refresh_token_enc", "tenant_id", qbo_refresh_context),
 )
 
 

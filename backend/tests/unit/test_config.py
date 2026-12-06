@@ -20,6 +20,8 @@ def prod(**overrides: object) -> Settings:
         "data_key": PROD_KEY,
         "kem_seed": PROD_KEM,
         "audit_signing_seed": PROD_AUDIT,
+        "qbo_client_id": "client",
+        "qbo_client_secret": "secret",
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
@@ -178,3 +180,48 @@ def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     assert get_settings() is first
     assert first.environment is Environment.TEST
     get_settings.cache_clear()
+
+
+class TestQuickBooksSettings:
+    def test_not_configured_by_default(self) -> None:
+        assert Settings().qbo_configured is False
+        assert Settings().qbo_environment == "sandbox"
+
+    def test_read_from_env(self) -> None:
+        s = Settings.from_env(
+            {
+                "PARTTRAIL_QBO_CLIENT_ID": "abc",
+                "PARTTRAIL_QBO_CLIENT_SECRET": "shh",
+                "PARTTRAIL_QBO_ENVIRONMENT": "production",
+            }
+        )
+        assert s.qbo_configured
+        assert s.qbo_environment == "production"
+        assert "shh" not in repr(s)
+
+    def test_callback_url_is_on_the_main_site(self) -> None:
+        assert (
+            Settings().qbo_callback_url
+            == "https://parttrail.app/api/integrations/quickbooks/callback"
+        )
+        local = Settings(base_domain="localhost", public_port=8000)
+        assert local.qbo_callback_url == (
+            "http://localhost:8000/api/integrations/quickbooks/callback"
+        )
+
+    def test_callback_url_can_be_set_exactly(self) -> None:
+        s = Settings(qbo_redirect_uri="https://example.com/cb")
+        assert s.qbo_callback_url == "https://example.com/cb"
+
+    def test_unknown_environment_is_refused(self) -> None:
+        with pytest.raises(ValidationError):
+            Settings(qbo_environment="staging")  # type: ignore[arg-type]
+
+    def test_production_needs_quickbooks_keys(self) -> None:
+        with pytest.raises(ValidationError, match="QBO_CLIENT_ID"):
+            prod(qbo_client_id="")
+
+    def test_public_url_for_main_site_and_company(self) -> None:
+        s = Settings()
+        assert s.public_url() == "https://parttrail.app"
+        assert s.public_url("acme") == "https://acme.parttrail.app"

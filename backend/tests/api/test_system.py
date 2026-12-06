@@ -36,6 +36,8 @@ def prod_client() -> TestClient:
         data_key=PROD_KEY,
         kem_seed=PROD_KEM,
         audit_signing_seed=PROD_AUDIT,
+        qbo_client_id="client",
+        qbo_client_secret="secret",
     )
     return TestClient(create_app(settings), base_url=SITE)
 
@@ -129,3 +131,13 @@ def test_tenant_lookup_refuses_unknown_hosts_on_its_own() -> None:
     with pytest.raises(HTTPException) as caught:
         get_tenant(request, Settings(environment="test"), engine=None)  # type: ignore[arg-type]
     assert caught.value.status_code == 400
+
+
+def test_quickbooks_needs_server_keys() -> None:
+    from fastapi import HTTPException
+
+    from app.api.quickbooks import get_oauth
+
+    with pytest.raises(HTTPException) as caught:
+        get_oauth(Settings(environment="test"), http=None)  # type: ignore[arg-type]
+    assert caught.value.status_code == 503

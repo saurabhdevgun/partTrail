@@ -6,7 +6,7 @@ PartTrail holds its customers' financial data, so security rules apply from the 
 
 1. No secrets in git. Use environment variables; `.env` is ignored and CI scans for leaked keys.
 2. Every tenant's data is isolated twice: in API permission checks and in Postgres row-level security.
-3. Sensitive fields are encrypted at rest with a per-company AES-256 key, wrapped by ML-KEM-768
+3. Sensitive fields are encrypted at rest with a per-company AES-256 key, wrapped by ML-KEM-1024
    inside a root/KMS key (see `docs/adr/0004-encryption.md`).
 4. All traffic uses TLS 1.3 with hybrid post-quantum key agreement (X25519 + ML-KEM) at the edge.
 5. Every response carries security headers (see `backend/app/core/security_headers.py`).

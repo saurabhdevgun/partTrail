@@ -1,0 +1,180 @@
+"""QuickBooks Online Accounting API client.
+
+- Stays under Intuit's limit of 500 requests a minute per company (we aim for 450).
+- Retries rate-limit (429) and server errors with backoff, honouring Retry-After.
+- On 401 it asks for a fresh access token once, then gives up.
+- Counts every call, because Intuit meters read ("CorePlus") calls.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+
+BASE_URLS = {
+    "sandbox": "https://sandbox-quickbooks.api.intuit.com",
+    "production": "https://quickbooks.api.intuit.com",
+}
+MINOR_VERSION = "75"
+PAGE_SIZE = 1000  # Intuit's maximum per query
+TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+_ENTITY_RE = re.compile(r"^[A-Za-z]+$")
+
+# A token provider returns a valid access token. force=True means "refresh it now".
+TokenProvider = Callable[[bool], str]
+
+
+class QboApiError(Exception):
+    def __init__(self, status: int, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+class RateLimiter:
+    """Spaces calls evenly so a burst never goes over the per-minute limit."""
+
+    def __init__(
+        self,
+        per_minute: int = 450,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._interval = 60.0 / per_minute
+        self._clock = clock
+        self._sleep = sleep
+        self._next = 0.0
+        self._lock = threading.Lock()
+
+    def wait(self) -> None:
+        with self._lock:
+            now = self._clock()
+            if self._next > now:
+                self._sleep(self._next - now)
+                now = self._next
+            self._next = now + self._interval
+
+
+class QboClient:
+    def __init__(
+        self,
+        http: httpx.Client,
+        environment: str,
+        realm_id: str,
+        token: TokenProvider,
+        *,
+        limiter: RateLimiter | None = None,
+        max_attempts: int = 5,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._http = http
+        self._base = f"{BASE_URLS[environment]}/v3/company/{realm_id}"
+        self.realm_id = realm_id
+        self._token = token
+        self._limiter = limiter or RateLimiter()
+        self._max_attempts = max_attempts
+        self._sleep = sleep
+        self.calls: Counter[str] = Counter()
+
+    # -- public API --------------------------------------------------------------------------
+
+    def company_info(self) -> dict[str, Any]:
+        body = self._get(f"/companyinfo/{self.realm_id}", {})
+        info = body.get("CompanyInfo", {})
+        return info if isinstance(info, dict) else {}
+
+    def query(self, statement: str, start: int = 1, max_results: int = PAGE_SIZE) -> list[Any]:
+        """One page of a QuickBooks query. Returns the list of records (possibly empty)."""
+        body = self._get(
+            "/query", {"query": f"{statement} STARTPOSITION {start} MAXRESULTS {max_results}"}
+        )
+        response = body.get("QueryResponse", {})
+        if not isinstance(response, dict):
+            return []
+        for value in response.values():
+            if isinstance(value, list):
+                return value
+        return []
+
+    def query_all(self, entity: str) -> Iterator[dict[str, Any]]:
+        """Every record of an entity type, page by page."""
+        if not _ENTITY_RE.match(entity):
+            raise ValueError(f"not a QuickBooks entity name: {entity!r}")
+        # QuickBooks' own query language, not SQL; the entity name is checked above.
+        statement = f"SELECT * FROM {entity}"  # noqa: S608
+        start = 1
+        while True:
+            page = self.query(statement, start)
+            yield from page
+            if len(page) < PAGE_SIZE:
+                return
+            start += PAGE_SIZE
+
+    # -- transport ---------------------------------------------------------------------------
+
+    def _get(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        refreshed = False
+        token = self._token(False)
+        for attempt in range(1, self._max_attempts + 1):
+            self._limiter.wait()
+            self.calls["read"] += 1
+            try:
+                response = self._http.get(
+                    self._base + path,
+                    params={**params, "minorversion": MINOR_VERSION},
+                    headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    timeout=TIMEOUT,
+                )
+            except httpx.HTTPError as exc:
+                if attempt == self._max_attempts:
+                    raise QboApiError(0, "Could not reach QuickBooks.") from exc
+                self._sleep(_backoff(attempt))
+                continue
+
+            if response.status_code == 200:
+                data = response.json()
+                return data if isinstance(data, dict) else {}
+            if response.status_code == 401 and not refreshed:
+                refreshed = True
+                token = self._token(True)
+                continue
+            if response.status_code == 429 or response.status_code >= 500:
+                if attempt == self._max_attempts:
+                    break
+                self._sleep(_retry_after(response) or _backoff(attempt))
+                continue
+            raise _fault(response)
+        raise _fault(response)
+
+
+def _backoff(attempt: int) -> float:
+    return float(min(60, 2 ** (attempt - 1)))
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("Retry-After")
+    try:
+        return min(120.0, float(value)) if value else None
+    except ValueError:
+        return None
+
+
+def _fault(response: httpx.Response) -> QboApiError:
+    """Turn Intuit's error body into a readable error."""
+    try:
+        errors = response.json()["Fault"]["Error"]
+        first = errors[0]
+        return QboApiError(
+            response.status_code,
+            str(first.get("Detail") or first.get("Message") or "QuickBooks refused the request."),
+            str(first.get("code")) if first.get("code") is not None else None,
+        )
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return QboApiError(response.status_code, f"QuickBooks answered {response.status_code}.")
