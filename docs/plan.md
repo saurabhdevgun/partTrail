@@ -15,8 +15,8 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 9 | Search API: parts, customers, invoices by customer and part | Done |
 | 10 | Money API: daily in/out, expenses, bills due, revenue | Done |
 | 11 | Frontend shell (from the approved v2 wireframes) | Done |
-| 12 | Dashboard, Parts, Part and Settings screens | Next |
-| 13 | AI model layer (Claude, OpenAI, Gemini, Grok) + Phoenix tracing | |
+| 12 | Dashboard, Parts, Part and Settings screens | Done |
+| 13 | AI model layer (Claude, OpenAI, Gemini, Grok) + Phoenix tracing | Next |
 | 14 | Semantic router + guarded SQL assistant | |
 | 15 | Document intake: filename, OCR (no AI yet) | |
 | 16 | AI extraction + confirmed QuickBooks writes | |
