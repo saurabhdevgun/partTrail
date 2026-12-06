@@ -100,10 +100,19 @@ test.describe("layout", () => {
       await fakeServer(page);
       await page.goto(path);
       await page.waitForLoadState("networkidle");
+      // Name the widest offenders, so a failure says what to fix.
+      const offenders = await page.evaluate(() => {
+        const width = document.documentElement.clientWidth;
+        return [...document.querySelectorAll("body *")]
+          .filter((el) => el.getBoundingClientRect().right > width + 1)
+          .filter((el) => !el.closest(".overflow-x-auto, .overflow-hidden, .sr-only"))
+          .slice(0, 5)
+          .map((el) => `${el.tagName.toLowerCase()}.${el.className} → ${Math.round(el.getBoundingClientRect().right)}px`);
+      });
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
-      expect(overflow).toBeLessThanOrEqual(0);
+      expect(overflow, offenders.join("\n")).toBeLessThanOrEqual(0);
     });
   }
 
