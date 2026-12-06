@@ -317,3 +317,18 @@ class TestPreLoginLookups:
                 text("SELECT tenant_id_for_realm(:r)"), {"r": seed_realm_hash(tenant_a.slug)}
             ).scalar_one()
         assert found == tenant_a.id
+
+
+def test_ai_views_apply_row_security_and_are_all_listed(engine: Engine) -> None:
+    from app.ai.datasets import ALL_VIEWS
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT c.relname, coalesce('security_invoker=true' = ANY (c.reloptions), false) "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'ai'"
+            )
+        ).all()
+    assert {name for name, _ in rows} == ALL_VIEWS
+    assert [name for name, invoker in rows if not invoker] == []

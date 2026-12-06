@@ -244,6 +244,7 @@ class Gateway:
         max_tokens: int = 1024,
         json: bool = False,
         require_enabled: bool = True,
+        unmask: bool = True,
     ) -> Answer:
         masker = masker or Masker()
         with tenant_transaction(self.engine, tenant_id) as conn:
@@ -303,7 +304,7 @@ class Gateway:
             },
         )
         return Answer(
-            text=masker.unmask(completion.text),
+            text=masker.unmask(completion.text) if unmask else completion.text,
             provider=config.provider,
             model=config.model,
             input_tokens=completion.input_tokens,

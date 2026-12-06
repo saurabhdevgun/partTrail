@@ -178,9 +178,30 @@ def test_audit_log_cannot_be_changed_even_by_the_owner(
         conn.execute(text("DELETE FROM audit_log WHERE tenant_id = :a"), {"a": tenant_a.id})
 
 
-def test_ai_reader_role_cannot_read_anything_yet(engine: Engine, tenant_a: SeededTenant) -> None:
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT email FROM customers",
+        "SELECT qbo_id FROM sales_documents",
+        "SELECT memo FROM purchase_documents",
+        "SELECT * FROM users",
+        "SELECT * FROM ai_settings",
+        "SELECT * FROM tenant_keys",
+    ],
+)
+def test_ai_reader_role_cannot_read_private_columns(
+    engine: Engine, tenant_a: SeededTenant, sql: str
+) -> None:
     with (
         pytest.raises(DBAPIError, match="permission denied"),
         tenant_transaction(engine, tenant_a.id, role="parttrail_ai_reader") as conn,
     ):
-        conn.execute(text("SELECT count(*) FROM customers"))
+        conn.execute(text(sql))
+
+
+def test_ai_reader_role_sees_one_company(
+    engine: Engine, tenant_a: SeededTenant, tenant_b: SeededTenant
+) -> None:
+    with tenant_transaction(engine, tenant_a.id, role="parttrail_ai_reader") as conn:
+        ids = conn.execute(text("SELECT id FROM ai.customers")).scalars().all()
+    assert tenant_a.customer_id in ids and tenant_b.customer_id not in ids

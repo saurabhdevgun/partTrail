@@ -6,6 +6,8 @@ those with view_money; only the owner (manage_company) changes anything or tests
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -15,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.ai import catalogue
 from app.ai import gateway as ai
+from app.ai.assistant import Assistant, Route, Turn
 from app.ai.catalogue import Provider
 from app.ai.providers import Message, ProviderError
 from app.api.deps import Auth, EngineDep, FullSessionDep, SettingsDep, client_ip, require
@@ -26,6 +29,7 @@ from app.db.session import tenant_transaction
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 OwnerDep = Annotated[Auth, Depends(require(Permission.MANAGE_COMPANY))]
+AssistantDep = Annotated[Auth, Depends(require(Permission.USE_ASSISTANT))]
 
 
 def get_gateway(request: Request) -> ai.Gateway:
@@ -188,19 +192,16 @@ class TestOut(BaseModel):
     duration_ms: int
 
 
-@router.post("/test", response_model=TestOut)
-def test_connection(auth: OwnerDep, gateway: GatewayDep) -> TestOut:
-    """Check the chosen model and key answer. Sends no company data."""
+@contextmanager
+def explained_failures() -> Iterator[None]:
+    """Turn the gateway's refusals into messages people can act on."""
     try:
-        answer = gateway.complete(
-            auth.tenant.id,
-            auth.session.user_id,
-            purpose="connection_test",
-            system="You are checking a connection. Reply with the single word OK.",
-            messages=[Message("user", "Reply with OK.")],
-            max_tokens=16,
-            require_enabled=False,
-        )
+        yield
+    except ai.AiDisabled as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The AI assistant is off. The owner can turn it on in Settings.",
+        ) from exc
     except ai.AiNotConfigured as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -212,4 +213,67 @@ def test_connection(auth: OwnerDep, gateway: GatewayDep) -> TestOut:
         ) from exc
     except ProviderError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, exc.message) from exc
+
+
+@router.post("/test", response_model=TestOut)
+def test_connection(auth: OwnerDep, gateway: GatewayDep) -> TestOut:
+    """Check the chosen model and key answer. Sends no company data."""
+    with explained_failures():
+        answer = gateway.complete(
+            auth.tenant.id,
+            auth.session.user_id,
+            purpose="connection_test",
+            system="You are checking a connection. Reply with the single word OK.",
+            messages=[Message("user", "Reply with OK.")],
+            max_tokens=16,
+            require_enabled=False,
+        )
     return TestOut(ok=True, model=answer.model, duration_ms=answer.duration_ms)
+
+
+class TurnIn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    history: list[TurnIn] = Field(default_factory=list, max_length=20)
+
+
+class TableOut(BaseModel):
+    columns: list[str]
+    rows: list[list[str | None]]
+    truncated: bool
+
+
+class AskOut(BaseModel):
+    route: Route
+    answer: str
+    sql: str | None
+    table: TableOut | None
+
+
+@router.post("/ask", response_model=AskOut)
+def ask(body: AskIn, auth: AssistantDep, engine: EngineDep, gateway: GatewayDep) -> AskOut:
+    """Answer a question about the company's data, within what the person's role may see."""
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Type a question first.")
+    with explained_failures():
+        reply = Assistant(engine, gateway).ask(
+            auth.tenant.id,
+            auth.session.user_id,
+            auth.session.role,
+            question,
+            [Turn(t.role, t.content) for t in body.history],
+        )
+    table = reply.table
+    return AskOut(
+        route=reply.route,
+        answer=reply.answer,
+        sql=reply.sql,
+        table=TableOut(columns=table.columns, rows=table.rows, truncated=table.truncated)
+        if table
+        else None,
+    )

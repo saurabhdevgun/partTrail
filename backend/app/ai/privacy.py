@@ -11,7 +11,7 @@ conversation, so the model can still reason about who is who.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # North American numbers: (905) 555-0142, 905.555.0142, +1 905 555 0142, 9055550142
@@ -39,6 +39,8 @@ class Masker:
         self._value_for: dict[str, str] = {}
         self._counts: dict[str, int] = {}
         self._names: list[tuple[str, str]] = []
+        self._kind_of: dict[str, str] = {}
+        self._pattern: re.Pattern[str] | None = None
         self.add_names(names)
 
     def add_names(self, names: Iterable[tuple[str, str]]) -> None:
@@ -51,6 +53,20 @@ class Masker:
                 known.add(cleaned)
         # Longest first, so "Ridgeway Haulage Ltd" is replaced before "Ridgeway Haulage".
         self._names.sort(key=lambda pair: -len(pair[1]))
+        # One pattern for all names: a company can have thousands of customers.
+        self._kind_of = {}
+        for kind, name in self._names:
+            self._kind_of.setdefault(name.casefold(), kind)
+        self._pattern = (
+            re.compile(
+                r"(?<![\w])(?:"
+                + "|".join(re.escape(name) for _, name in self._names)
+                + r")(?![\w])",
+                re.IGNORECASE,
+            )
+            if self._names
+            else None
+        )
 
     def _token(self, kind: str, value: str, same_as: str | None = None) -> str:
         key = (kind, same_as if same_as is not None else value.casefold())
@@ -76,14 +92,20 @@ class Masker:
         text = PHONE.sub(
             lambda m: self._token("PHONE", m.group(0), re.sub(r"\D", "", m.group(0))[-10:]), text
         )
-        for kind, name in self._names:
-            pattern = re.compile(rf"(?<![\w]){re.escape(name)}(?![\w])", re.IGNORECASE)
-            text = pattern.sub(self._replacer(kind), text)
+        if self._pattern is not None:
+            text = self._pattern.sub(self._name_token, text)
         return text
 
-    def _replacer(self, kind: str) -> Callable[[re.Match[str]], str]:
-        return lambda match: self._token(kind, match.group(0))
+    def _name_token(self, match: re.Match[str]) -> str:
+        return self._token(self._kind_of[match.group(0).casefold()], match.group(0))
 
     def unmask(self, text: str) -> str:
         """Put back what was masked; placeholders the model invented stay as they are."""
         return TOKEN.sub(lambda m: self._value_for.get(m.group(0), m.group(0)), text)
+
+    def unmask_sql(self, sql: str) -> str:
+        """Put names back into SQL the model wrote, where they sit inside '...' strings:
+        quotes in a name are doubled so "O'Neil Towing" stays one string."""
+        return TOKEN.sub(
+            lambda m: self._value_for.get(m.group(0), m.group(0)).replace("'", "''"), sql
+        )

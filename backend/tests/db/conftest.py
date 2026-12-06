@@ -235,4 +235,5 @@ def tenant_b(engine: Engine) -> SeededTenant:
 
 
 # API fixtures shared by every test module in this folder.
+from .ai_fakes import models, spans  # noqa: E402, F401
 from .helpers import app, company, settings  # noqa: E402, F401
