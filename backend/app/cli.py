@@ -240,10 +240,8 @@ def _sync_changes(settings: Settings, companies: list[Target]) -> int:
             settings.qbo_client_secret.get_secret_value(),
             settings.qbo_callback_url,
         )
-        for t in companies:
+        for t in [t for t in companies if connected(t.engine, t.company.id)]:
             engine, tenant_id, tenant_slug = t.engine, t.company.id, t.company.slug
-            if not connected(engine, tenant_id):
-                continue
             try:
                 client = importer.open_client(engine, cipher, oauth, http, tenant_id)
                 result = sync.sync_changes(engine, tenant_id, client)
