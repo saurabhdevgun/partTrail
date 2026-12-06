@@ -13,8 +13,8 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 7 | Import transactions (invoices, receipts, bills, expenses, payments) | Done |
 | 8 | Ongoing sync (webhooks + change data capture) | Done |
 | 9 | Search API: parts, customers, invoices by customer and part | Done |
-| 10 | Money API: daily in/out, expenses, bills due, revenue | Next |
-| 11 | Frontend shell (from the approved v2 wireframes) | |
+| 10 | Money API: daily in/out, expenses, bills due, revenue | Done |
+| 11 | Frontend shell (from the approved v2 wireframes) | Next |
 | 12 | Dashboard | |
 | 13 | AI model layer (Claude, OpenAI, Gemini, Grok) + Phoenix tracing | |
 | 14 | Semantic router + guarded SQL assistant | |

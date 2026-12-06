@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from app.api import auth as auth_api
 from app.api import lookups as lookups_api
+from app.api import money as money_api
 from app.api import quickbooks as quickbooks_api
 from app.api import users as users_api
 from app.core.config import Settings, get_settings
@@ -152,4 +153,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(users_api.router)
     app.include_router(quickbooks_api.router)
     app.include_router(lookups_api.router)
+    app.include_router(money_api.router)
     return app

@@ -60,6 +60,7 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 # Search SQL is assembled only from fixed fragments chosen by enum keys; everything a person
 # types is a bound parameter (see the module docstrings).
 "app/search/**" = ["S608"]
+"app/reports/**" = ["S608"]
 
 [tool.mypy]
 python_version = "3.12"
