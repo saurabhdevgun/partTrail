@@ -130,7 +130,7 @@ def test_changes_are_applied(
         },
     )
     intuit.delete(realm, "Invoice", "190")
-    intuit.delete(realm, "Customer", "59")  # merged away in QuickBooks
+    intuit.delete(realm, "Customer", "58")  # merged away in QuickBooks
 
     result = sync_now(app, engine, company, intuit)
 
@@ -153,7 +153,8 @@ def test_changes_are_applied(
     )
     assert scalar(engine, company, "SELECT unit_price FROM items WHERE qbo_id = '11'") == 105
     assert scalar(engine, company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '190'") == 0
-    assert scalar(engine, company, "SELECT active FROM customers WHERE qbo_id = '59'") is False
+    # Kept (old invoices point at it) but inactive.
+    assert scalar(engine, company, "SELECT active FROM customers WHERE qbo_id = '58'") is False
     # Asked QuickBooks with a few minutes' overlap, then moved the watermark forward.
     assert intuit.cdc_since[-1] <= before - sync.OVERLAP + timedelta(seconds=1)
     assert watermark(engine, company) > before
@@ -205,6 +206,7 @@ def test_too_many_changes_runs_a_full_import(
     assert scalar(engine, company, "SELECT count(*) FROM customers") == 4
 
 
+@pytest.mark.parametrize(("pokes", "rounds"), [(1, 2), (10, sync.MAX_ROUNDS)])
 def test_a_change_reported_mid_run_gets_another_round(
     app: FastAPI,
     owner: SignedIn,
@@ -212,18 +214,20 @@ def test_a_change_reported_mid_run_gets_another_round(
     engine: Engine,
     intuit: FakeIntuit,
     monkeypatch: pytest.MonkeyPatch,
+    pokes: int,
+    rounds: int,
 ) -> None:
     real_apply = importer.apply_changes
     calls: list[int] = []
 
     def apply_and_get_poked(*args: Any) -> list[importer.EntityResult]:
         calls.append(1)
-        if len(calls) == 1:
+        if len(calls) <= pokes:
             sync.request_sync(engine, company.tenant_id)  # a webhook arrives meanwhile
         return real_apply(*args)
 
     monkeypatch.setattr(importer, "apply_changes", apply_and_get_poked)
-    assert sync_now(app, engine, company, intuit).rounds == 2
+    assert sync_now(app, engine, company, intuit).rounds == rounds
 
 
 def test_a_quickbooks_error_is_shown_and_cleared(
@@ -376,3 +380,8 @@ def test_job_lists_only_connected_companies(
     assert (company.tenant_id, company.slug) in cli.connected_tenants(engine, company.slug.upper())
     owner.client.post(f"{BASE}/disconnect", headers=owner.headers)
     assert cli.connected_tenants(engine, company.slug) == []
+
+
+def test_job_http_client_does_not_follow_redirects() -> None:
+    with cli.make_http() as http:
+        assert http.follow_redirects is False
