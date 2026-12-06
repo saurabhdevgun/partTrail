@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -150,10 +151,11 @@ def owner(company: Company, models: FakeModels) -> SignedIn:
 
 
 @pytest.fixture
-def filtered(
-    app: FastAPI, question_filter: QuestionFilter, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(app.state, "question_filter", question_filter)
+def filtered(app: FastAPI, question_filter: QuestionFilter) -> Iterator[None]:
+    before = getattr(app.state, "question_filter", None)
+    app.state.question_filter = question_filter
+    yield
+    app.state.question_filter = before
 
 
 def ask(owner: SignedIn, question: str) -> Any:

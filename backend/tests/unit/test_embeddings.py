@@ -115,6 +115,14 @@ class TestDecision:
         d = decide({"off_topic": (0.8, "a"), "allowed": (0.78, "c")})
         assert not d.blocked and d.kind == "allowed" and d.score == 0.8
 
+    def test_far_from_the_business_is_off_topic(self) -> None:
+        best = {"off_topic": (0.3, "a"), "allowed": (0.15, "c")}
+        assert not decide(best, domain_floor=0.0).blocked
+        d = decide(best, domain_floor=0.25)
+        assert d.blocked and d.kind == "off_topic" and d.allowed_score == 0.15
+        assert not decide(best, domain_floor=0.25, in_conversation=True).blocked  # follow-up
+        assert not decide({"allowed": (0.5, "c")}, domain_floor=0.25).blocked
+
     def test_no_examples_lets_everything_through(self) -> None:
         assert not decide({}).blocked
         assert decide({"off_topic": (0.9, "a")}).blocked  # no allowed list: blocked alone counts

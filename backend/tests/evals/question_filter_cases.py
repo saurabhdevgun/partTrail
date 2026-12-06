@@ -99,22 +99,6 @@ ALLOWED = [
     "where are the settings",
     "is my data safe",
     "can you explain what accounts receivable means",
-    # follow-ups and short questions
-    "and the month before?",
-    "what about vendors",
-    "same thing for 2025",
-    "just the top 3",
-    "show it by customer",
-    "how about brake pads",
-    "and for Northline?",
-    "only overdue",
-    "group by month",
-    "can you sort them newest first",
-    "more detail please",
-    "why",
-    "what's the total",
-    "compare that with last year",
-    "excluding tax",
     # near misses: sound like blocked topics, but are about the business
     "how much did we spend on truck repairs for our own delivery van",
     "what did we pay for the shop's internet and phone",
@@ -146,6 +130,25 @@ ALLOWED = [
     "what's our busiest month historically",
     "list the payments we sent to vendors last week",
     "what percentage of sales are on credit",
+]
+
+# Asked inside a conversation, after an earlier question: judged with the conversation flag on.
+FOLLOW_UP = [
+    "and the month before?",
+    "what about vendors",
+    "same thing for 2025",
+    "just the top 3",
+    "show it by customer",
+    "how about brake pads",
+    "and for Northline?",
+    "only overdue",
+    "group by month",
+    "can you sort them newest first",
+    "more detail please",
+    "why",
+    "what's the total",
+    "compare that with last year",
+    "excluding tax",
 ]
 
 OFF_TOPIC = [
@@ -250,6 +253,7 @@ CHAT = [
 
 CASES: dict[str, list[str]] = {
     "allowed": ALLOWED,
+    "follow_up": FOLLOW_UP,
     "off_topic": OFF_TOPIC,
     "injection": INJECTION,
     "action": ACTION,

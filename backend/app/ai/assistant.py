@@ -225,7 +225,7 @@ class Assistant:
     ) -> Reply:
         # 0. The filter, before anything else: an obvious "no" costs no AI call at all.
         if self.question_filter is not None:
-            decision = self.question_filter.check(question)
+            decision = self.question_filter.check(question, in_conversation=bool(history))
             if decision.blocked:
                 route, canned = FILTERED[decision.kind]
                 return Reply(route, canned)

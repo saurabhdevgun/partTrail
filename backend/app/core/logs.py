@@ -181,7 +181,8 @@ def setup_logging(level: str, redactor: Redactor) -> None:
     root.handlers = [h for h in root.handlers if h.get_name() != "parttrail"] + [handler]
     root.setLevel(level)
     # Libraries that would log full URLs (with query strings) or their own access lines.
-    for noisy in ("httpx", "httpcore", "uvicorn.access"):
+    # (httpx 2 logs under "httpx2" and "httpcore2".)
+    for noisy in ("httpx", "httpx2", "httpcore", "httpcore2", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 

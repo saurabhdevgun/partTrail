@@ -2,17 +2,21 @@
 
 Runs first for every question to the assistant. The question is turned into a vector on our own
 server (app/ai/embeddings.py) and compared, by cosine similarity in pgvector, with example
-questions of each kind (app/ai/question_examples.py). It is refused only when both hold:
+questions of each kind (app/ai/question_examples.py). It is stopped when either holds:
 
-    similarity to the nearest blocked example  >= THRESHOLD
-    that similarity - the nearest allowed one  >= MARGIN
+    1. similarity to the nearest blocked example  >= THRESHOLD, and
+       that similarity - the nearest allowed one  >= MARGIN
+       (so "write a poem" is stopped, but not a question even closer to "which parts sold most?")
+    2. similarity to the nearest allowed example  <  DOMAIN_FLOOR, outside a conversation:
+       the question is far from anything this business asks about. Off-topic questions are
+       endless, so no list of them can be complete; distance from the business's own questions
+       catches the ones no example covers. Follow-ups ("and last month?") are exempt.
 
-so a question that looks a bit like "write a poem" but more like "which parts sold most?" goes
-through. Anything that passes still meets the AI router, the SQL checker and the read-only
+Anything that passes still meets the AI router, the SQL checker and the read-only
 database role; the filter's job is to save the cost of an AI call on the obvious cases, so when
-in doubt it lets the question through. THRESHOLD and MARGIN are set from the evaluation in
-tests/evals/test_question_filter.py, which reports how many unsuitable questions are caught and
-how many good ones are wrongly refused.
+in doubt it lets the question through. THRESHOLD, MARGIN and DOMAIN_FLOOR are set from the
+evaluation in tests/db/test_eval_question_filter.py, which reports how many unsuitable
+questions are caught and how many good ones are wrongly refused.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ log = logging.getLogger("parttrail.ai")
 
 THRESHOLD = 0.60
 MARGIN = 0.05
+DOMAIN_FLOOR = 0.0  # 0 turns rule 2 off
 MAX_CHARS = 500
 
 
@@ -47,16 +52,24 @@ class Decision:
 
 
 def decide(
-    best: dict[str, tuple[float, str]], threshold: float = THRESHOLD, margin: float = MARGIN
+    best: dict[str, tuple[float, str]],
+    threshold: float = THRESHOLD,
+    margin: float = MARGIN,
+    domain_floor: float = DOMAIN_FLOOR,
+    in_conversation: bool = False,
 ) -> Decision:
     """The rule, on the nearest example of each kind: {kind: (similarity, example)}."""
+    if not best:
+        return Decision("allowed", -1.0, -1.0, "")  # no examples loaded: let it through
     allowed_score = best.get("allowed", (-1.0, ""))[0]
     blocked = {k: v for k, v in best.items() if k != "allowed"}
-    if not blocked:
-        return Decision("allowed", -1.0, allowed_score, "")
-    kind, (score, example) = max(blocked.items(), key=lambda item: item[1][0])
-    if score >= threshold and score - allowed_score >= margin:
+    kind, (score, example) = max(
+        blocked.items(), key=lambda item: item[1][0], default=("", (-1.0, ""))
+    )
+    if kind and score >= threshold and score - allowed_score >= margin:
         return Decision(cast(Kind, kind), score, allowed_score, example)
+    if not in_conversation and allowed_score < domain_floor:
+        return Decision("off_topic", score, allowed_score, example)
     return Decision("allowed", score, allowed_score, example)
 
 
@@ -67,11 +80,13 @@ class QuestionFilter:
         embedder: Embedder,
         threshold: float = THRESHOLD,
         margin: float = MARGIN,
+        domain_floor: float = DOMAIN_FLOOR,
     ) -> None:
         self.platform = platform
         self.embedder = embedder
         self.threshold = threshold
         self.margin = margin
+        self.domain_floor = domain_floor
 
     def nearest(self, question: str) -> dict[str, tuple[float, str]]:
         vector = vector_literal(self.embedder.embed([question.strip()[:MAX_CHARS]])[0])
@@ -87,11 +102,11 @@ class QuestionFilter:
             ).all()
         return {row.kind: (float(row.score), row.question) for row in rows}
 
-    def check(self, question: str) -> Decision:
+    def check(self, question: str, in_conversation: bool = False) -> Decision:
         best = self.nearest(question)
         if not best:
             log.warning("ai.filter.no_examples", extra={"model": self.embedder.name})
-        decision = decide(best, self.threshold, self.margin)
+        decision = decide(best, self.threshold, self.margin, self.domain_floor, in_conversation)
         if decision.blocked:
             log.info(
                 "ai.filter.blocked",
