@@ -389,3 +389,8 @@ def test_job_skips_companies_without_quickbooks(
 ) -> None:
     assert cli.main(["sync-changes", "--slug", company.slug]) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_job_http_client_never_follows_redirects() -> None:
+    with cli.make_http() as http:
+        assert http.follow_redirects is False
