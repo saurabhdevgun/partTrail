@@ -167,11 +167,17 @@ def test_other_companies_never_see_the_rows(
         )
 
 
+@pytest.mark.parametrize("count", [7, 6])  # a part-filled last batch, and an exact fit
 def test_large_imports_are_written_in_batches(
-    owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit, app: FastAPI
+    owner: SignedIn,
+    company: Company,
+    engine: Engine,
+    intuit: FakeIntuit,
+    app: FastAPI,
+    count: int,
 ) -> None:
     intuit.companies[intuit.realm]["records"]["Item"] = [
-        {"Id": str(i), "Name": f"P-{i}", "Type": "Inventory"} for i in range(1, 8)
+        {"Id": str(i), "Name": f"P-{i}", "Type": "Inventory"} for i in range(1, count + 1)
     ]
     cipher: TenantCipher = app.state.cipher
     client = importer.open_client(
@@ -181,8 +187,8 @@ def test_large_imports_are_written_in_batches(
     results = importer.import_master_data(
         engine, company.tenant_id, client, entities=(items,), batch_size=3
     )
-    assert results == [importer.EntityResult("items", 7, 7, 0, 0)]
-    assert scalar(engine, company, "SELECT count(*) FROM items") == 7
+    assert results == [importer.EntityResult("items", count, count, 0, 0)]
+    assert scalar(engine, company, "SELECT count(*) FROM items") == count
 
 
 # ---------------------------------------------------------------------------------------------
