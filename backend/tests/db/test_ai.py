@@ -50,8 +50,8 @@ def enable(owner: SignedIn, **changes: Any) -> dict[str, Any]:
     return result
 
 
-def usage_rows(engine: Engine, company: Company) -> list[Any]:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def usage_rows(company: Company) -> list[Any]:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return [
             tuple(r)
             for r in conn.execute(
@@ -104,7 +104,7 @@ def test_turning_on_needs_the_owners_agreement(
     again = put(owner, enabled=True, model="claude-haiku-5-5")
     assert again.status_code == 200 and again.json()["model"] == "claude-haiku-5-5"
     assert again.json()["consented_at"] == body["consented_at"]
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         details = conn.execute(
             text(
                 "SELECT details FROM audit_log WHERE action = 'ai_settings_updated' "
@@ -126,7 +126,7 @@ def test_own_key_is_sealed_and_never_shown(
     assert put(owner, key_source="own").status_code == 422
     body = put(owner, key_source="own", own_key="  sk-ant-own-secret-1234 ").json()
     assert body["own_key_hint"] == "1234" and body["own_key_provider"] == "anthropic"
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         sealed = bytes(conn.execute(text("SELECT own_key_enc FROM ai_settings")).scalar_one())
     assert b"sk-ant-own-secret" not in sealed and sealed[0] == 2
     # Keeping the stored key: no key sent.
@@ -168,7 +168,7 @@ def test_connection_test_with_parttrails_key(
     assert r.json()["ok"] is True and r.json()["model"] == "claude-sonnet-5-5"
     assert models.requests[0].headers["x-api-key"] == "platform-key"
     assert models.body()["messages"] == [{"role": "user", "content": "Reply with OK."}]
-    assert usage_rows(engine, company) == [
+    assert usage_rows(company) == [
         ("connection_test", "anthropic", "platform", 1000, 100, Decimal("0.003000"), True)
     ]
     usage = owner.client.get(SETTINGS).json()["usage_this_month"]
@@ -194,7 +194,7 @@ def test_connection_test_refused(
     models.status = 401
     r = owner.client.post("/api/ai/test", headers=owner.headers)
     assert r.status_code == 502 and "refused the key" in r.json()["detail"]
-    assert usage_rows(engine, company)[-1][-1] is False
+    assert usage_rows(company)[-1][-1] is False
 
 
 def test_monthly_limit(
@@ -207,7 +207,7 @@ def test_monthly_limit(
     put(owner, monthly_limit_usd="0.00", key_source="own", own_key="sk-ant-own-9999")
     assert owner.client.post("/api/ai/test", headers=owner.headers).status_code == 200
     # Last month's spending doesn't count.
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(
             text(
                 "INSERT INTO ai_usage (tenant_id, occurred_at, purpose, provider, model, "
@@ -230,7 +230,12 @@ def test_nothing_is_sent_while_ai_is_off(
 ) -> None:
     with pytest.raises(ai.AiDisabled):
         app.state.ai.complete(
-            company.tenant_id, None, purpose="ask", system="s", messages=[Message("user", "hi")]
+            company.engine,
+            company.tenant_id,
+            None,
+            purpose="ask",
+            system="s",
+            messages=[Message("user", "hi")],
         )
     assert models.requests == []
 
@@ -246,6 +251,7 @@ def test_names_are_masked_on_the_way_out_and_back(
     models.reply = "[CUSTOMER_1] owes the most; email [EMAIL_1]."
     masker = Masker([("customer", "Ridgeway Haulage")])
     answer = app.state.ai.complete(
+        company.engine,
         company.tenant_id,
         None,
         purpose="ask",
@@ -272,7 +278,12 @@ def test_failures_are_traced_and_raised(
     models.status = 503
     with pytest.raises(ProviderError):
         app.state.ai.complete(
-            company.tenant_id, None, purpose="ask", system="s", messages=[Message("user", "hi")]
+            company.engine,
+            company.tenant_id,
+            None,
+            purpose="ask",
+            system="s",
+            messages=[Message("user", "hi")],
         )
     (span,) = spans.get_finished_spans()
     assert dict(span.attributes or {})["error.type"] == "unavailable"
@@ -282,10 +293,11 @@ def test_a_key_for_another_provider_is_not_used(
     app: FastAPI, owner: SignedIn, company: Company, models: FakeModels, engine: Engine
 ) -> None:
     put(owner, key_source="own", own_key="sk-ant-own-1111")
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(text("UPDATE ai_settings SET provider = 'openai', model = 'gpt-5.4'"))
     with pytest.raises(ai.AiNotConfigured):
         app.state.ai.complete(
+            company.engine,
             company.tenant_id,
             None,
             purpose="ask",

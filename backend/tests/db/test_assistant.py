@@ -75,7 +75,7 @@ def seed(engine: Engine, tenant_id: UUID) -> None:
 @pytest.fixture
 def owner(company: Company, engine: Engine, models: FakeModels) -> SignedIn:
     signed_in = owner_with_2fa(company)
-    seed(engine, company.tenant_id)
+    seed(company.engine, company.tenant_id)
     r = signed_in.client.put(
         "/api/ai/settings",
         json={
@@ -308,13 +308,13 @@ def test_reader_role_can_only_read_the_views(
     engine: Engine, company: Company, sql: str, error: str
 ) -> None:
     with pytest.raises(psycopg.Error, match=error):
-        run(engine, company.tenant_id, sql)
+        run(company.engine, company.tenant_id, sql)
 
 
 def test_reader_sees_only_its_company(
     engine: Engine, tenant_a: SeededTenant, tenant_b: SeededTenant
 ) -> None:
-    names = [r[0] for r in run(engine, tenant_a.id, "SELECT name FROM customers").rows]
+    names = [r[0] for r in run(tenant_a.engine, tenant_a.id, "SELECT name FROM customers").rows]
     assert "Acme Trucks customer" in names and "Bolt Parts customer" not in names
 
 
@@ -323,7 +323,7 @@ def test_too_slow_is_its_own_error(
 ) -> None:
     monkeypatch.setattr(assistant, "TIMEOUT", "50ms")
     with pytest.raises(TooSlow):
-        run(engine, company.tenant_id, "SELECT count(*) FROM generate_series(1, 50000000)")
+        run(company.engine, company.tenant_id, "SELECT count(*) FROM generate_series(1, 50000000)")
 
 
 # ---------------------------------------------------------------------------------------------

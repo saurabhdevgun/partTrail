@@ -14,6 +14,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
+from app.companies import Directory
 from app.core import tokens
 from app.core.keyring import TenantCipher
 from app.db.keystore import DbKeyStore
@@ -114,18 +115,21 @@ def use_state(conn: Connection, secret: str, user_id: UUID) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
-def check_realm(conn: Connection, index: RealmIndex, tenant_id: UUID, realm_id: str) -> None:
-    """One QuickBooks company belongs to one PartTrail account, and vice versa."""
+def check_realm(
+    conn: Connection, directory: Directory, index: RealmIndex, tenant_id: UUID, realm_id: str
+) -> None:
+    """One QuickBooks company belongs to one PartTrail account, and vice versa.
+
+    The link is recorded in the platform directory (by fingerprint) before the code is used,
+    so two PartTrail companies can't both connect the same QuickBooks company at once. It is
+    released when the copied data is deleted (app.quickbooks.retention)."""
     realm_hash = index.digest(realm_id)
-    owner = conn.execute(
-        text("SELECT tenant_id_for_realm(:r)"), {"r": realm_hash}
-    ).scalar_one_or_none()
-    if owner is not None and owner != tenant_id:
-        raise ConnectError("other_account")
     current = conn.execute(text("SELECT realm_hash FROM qbo_connections")).scalar_one_or_none()
     if current is not None and bytes(current) != realm_hash:
         # Mixing two companies' books in one account would corrupt every report.
         raise ConnectError("different_company")
+    if not directory.claim_realm(tenant_id, realm_hash):
+        raise ConnectError("other_account")
 
 
 def save_connection(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from app.cli import main as cli_main
-from app.cli import provision_tenant
 from app.db.session import tenant_transaction
 from app.quickbooks import connection as qbo
 from app.quickbooks.oauth import IntuitOAuth
@@ -24,7 +23,6 @@ from .helpers import (
     PASSWORD,
     Company,
     SignedIn,
-    client_for,
     code,
     csrf,
     invite_and_join,
@@ -33,6 +31,8 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.db
+
+Extra = Callable[[str], tuple[Company, str]]
 
 REALM = "9130350000000042"
 BASE = "/api/integrations/quickbooks"
@@ -123,7 +123,7 @@ def test_tokens_are_sealed_with_the_company_key(
 ) -> None:
     owner = owner_with_2fa(company)
     connect(app, owner, intuit)
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         row = conn.execute(
             text(
                 "SELECT access_token_enc, refresh_token_enc, realm_id_enc, realm_hash "
@@ -147,7 +147,7 @@ def test_connecting_is_audited(
 ) -> None:
     owner = owner_with_2fa(company)
     connect(app, owner, intuit)
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         row = conn.execute(
             text(
                 "SELECT entity_id, details FROM audit_log WHERE tenant_id = :t "
@@ -204,7 +204,7 @@ def test_state_works_only_once(app: FastAPI, company: Company, intuit: FakeIntui
 def test_state_expires(app: FastAPI, company: Company, intuit: FakeIntuit, engine: Engine) -> None:
     owner = owner_with_2fa(company)
     state = start(owner)
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text(
                 "UPDATE oauth_states SET expires_at = now() - interval '1 second' "
@@ -283,23 +283,15 @@ def test_intuit_is_down(app: FastAPI, company: Company, intuit: FakeIntuit) -> N
 
 
 def test_quickbooks_company_already_linked_elsewhere(
-    app: FastAPI, company: Company, intuit: FakeIntuit, engine: Engine
+    app: FastAPI, company: Company, intuit: FakeIntuit, extra_companies: Extra
 ) -> None:
     owner = owner_with_2fa(company)
     connect(app, owner, intuit)
     # A second PartTrail company tries to link the same QuickBooks company.
-    other = provision_tenant(
-        engine,
-        app.state.settings,
-        f"dup-{uuid.uuid4().hex[:8]}",
-        "Dup Co",
-        "CA",
-        "o@dup.example.com",
-    )
-    second = Company(other.slug, other.tenant_id, client_for(app, other.slug), "o@dup.example.com")
+    second, token = extra_companies("Dup Co")
     second.client.post(
         "/api/auth/accept-invite",
-        json={"token": other.invite_token, "full_name": "Dup", "password": PASSWORD},
+        json={"token": token, "full_name": "Dup", "password": PASSWORD},
     )
     dup_owner = owner_with_2fa(second)
     assert outcome(connect(app, dup_owner, intuit)) == {"error": "other_account"}
@@ -344,7 +336,7 @@ def test_expiring_access_token_is_refreshed(
     owner = owner_with_2fa(company)
     connect(app, owner, intuit)
     old_refresh = set(intuit.refresh_tokens)
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text(
                 "UPDATE qbo_connections SET access_token_expires_at = now() + interval '1 minute' "
@@ -352,13 +344,13 @@ def test_expiring_access_token_is_refreshed(
             ),
             {"t": company.tenant_id},
         )
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         access = qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
     assert access is not None
     assert access.realm_id == intuit.realm
     assert intuit.access_tokens[access.access_token] == intuit.realm
     assert not (old_refresh & set(intuit.refresh_tokens))  # Intuit rotated the refresh token
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         again = qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
     assert again is not None
     assert again.access_token == access.access_token  # still fresh: no new refresh
@@ -368,7 +360,7 @@ def test_force_refresh(app: FastAPI, company: Company, intuit: FakeIntuit, engin
     owner = owner_with_2fa(company)
     connect(app, owner, intuit)
     oauth = oauth_for(app, intuit)
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         first = qbo.access_token(conn, app.state.cipher, oauth, company.tenant_id)
         second = qbo.access_token(
             conn, app.state.cipher, oauth, company.tenant_id, force_refresh=True
@@ -384,7 +376,7 @@ def test_revoked_access_asks_the_owner_to_reconnect(
     connect(app, owner, intuit)
     intuit.refresh_tokens.clear()  # e.g. the owner removed PartTrail inside QuickBooks
     oauth = oauth_for(app, intuit)
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         result = qbo.access_token(
             conn, app.state.cipher, oauth, company.tenant_id, force_refresh=True
         )
@@ -392,7 +384,7 @@ def test_revoked_access_asks_the_owner_to_reconnect(
     assert owner.client.get(BASE).json()["status"] == "needs_reauth"
     with (
         pytest.raises(qbo.NeedsReconnect),
-        tenant_transaction(engine, company.tenant_id) as conn,
+        tenant_transaction(company.engine, company.tenant_id) as conn,
     ):
         qbo.access_token(conn, app.state.cipher, oauth, company.tenant_id)
     assert outcome(connect(app, owner, intuit)) == {"connected": "1"}
@@ -401,7 +393,10 @@ def test_revoked_access_asks_the_owner_to_reconnect(
 
 def test_no_connection(app: FastAPI, company: Company, intuit: FakeIntuit, engine: Engine) -> None:
     owner_with_2fa(company)
-    with pytest.raises(qbo.NotConnected), tenant_transaction(engine, company.tenant_id) as conn:
+    with (
+        pytest.raises(qbo.NotConnected),
+        tenant_transaction(company.engine, company.tenant_id) as conn,
+    ):
         qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
 
 
@@ -414,7 +409,7 @@ def test_disconnect(app: FastAPI, company: Company, intuit: FakeIntuit, engine: 
     assert set(intuit.revoked) == live_refresh
     assert intuit.refresh_tokens == {}  # our access is gone at Intuit too
     assert owner.client.get(BASE).json()["status"] == "disconnected"
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         row = conn.execute(
             text(
                 "SELECT access_token_enc, refresh_token_enc FROM qbo_connections "
@@ -426,7 +421,7 @@ def test_disconnect(app: FastAPI, company: Company, intuit: FakeIntuit, engine: 
     assert owner.client.post(f"{BASE}/disconnect", headers=owner.headers).status_code == 204
     with (
         pytest.raises(qbo.NotConnected),
-        tenant_transaction(engine, company.tenant_id) as conn,
+        tenant_transaction(company.engine, company.tenant_id) as conn,
     ):
         qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
 
@@ -458,7 +453,7 @@ def test_key_rotation_reseals_quickbooks_tokens(
     connect(app, owner, intuit)
     monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
     assert cli_main(["rotate-key", "--slug", company.slug]) == 0
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         sealed = bytes(
             conn.execute(
                 text("SELECT refresh_token_enc FROM qbo_connections WHERE tenant_id = :t"),
@@ -466,7 +461,7 @@ def test_key_rotation_reseals_quickbooks_tokens(
             ).scalar_one()
         )
     assert int.from_bytes(sealed[1:5], "big") == 2
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         access = qbo.access_token(
             conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id, force_refresh=True
         )

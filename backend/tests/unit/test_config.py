@@ -11,6 +11,7 @@ PROD_DB = "postgresql+psycopg://u:p@db.example.com:5432/parttrail?sslmode=requir
 PROD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()
 PROD_KEM = base64.urlsafe_b64encode(bytes(range(64))).decode()
 PROD_AUDIT = base64.urlsafe_b64encode(bytes(range(1, 33))).decode()
+PROD_LOGINS = base64.urlsafe_b64encode(bytes(range(2, 34))).decode()
 
 
 def prod(**overrides: object) -> Settings:
@@ -20,6 +21,7 @@ def prod(**overrides: object) -> Settings:
         "data_key": PROD_KEY,
         "kem_seed": PROD_KEM,
         "audit_signing_seed": PROD_AUDIT,
+        "db_login_key": PROD_LOGINS,
         "qbo_client_id": "client",
         "qbo_client_secret": "secret",
     }
@@ -118,6 +120,7 @@ class TestProductionSafety:
         [
             ("kem_seed", "PARTTRAIL_KEM_SEED"),
             ("audit_signing_seed", "PARTTRAIL_AUDIT_SIGNING_SEED"),
+            ("db_login_key", "PARTTRAIL_DB_LOGIN_KEY"),
         ],
     )
     def test_production_requires_real_pq_seeds(self, field: str, env: str) -> None:
@@ -133,6 +136,25 @@ class TestProductionSafety:
     def test_valid_production_settings(self, mode: str) -> None:
         s = prod(database_url=PROD_DB.replace("require", mode))
         assert s.is_production is True
+
+
+class TestCompanyDatabases:
+    def test_admin_login_falls_back_to_the_platform_url_in_development(self) -> None:
+        assert Settings().admin_url == DEV_DATABASE_URL
+        s = Settings(admin_database_url="postgresql+psycopg://admin:x@db/platform")
+        assert s.admin_url == "postgresql+psycopg://admin:x@db/platform"
+
+    def test_template_name_must_be_plain(self) -> None:
+        assert Settings(company_template_db="parttrail_template").company_template_db
+        with pytest.raises(ValidationError, match="company_template_db"):
+            Settings(company_template_db='x"; DROP DATABASE y; --')
+
+    def test_login_key_is_read_from_env(self) -> None:
+        s = Settings.from_env(
+            {"PARTTRAIL_DB_LOGIN_KEY": PROD_LOGINS, "PARTTRAIL_COMPANY_TEMPLATE_DB": "tpl"}
+        )
+        assert s.db_login_key_bytes == bytes(range(2, 34))
+        assert s.company_template_db == "tpl"
 
 
 class TestDataKey:

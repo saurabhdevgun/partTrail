@@ -25,7 +25,7 @@ Needs Python 3.12+, Node 22+ and Docker.
 cp .env.example .env
 make setup      # install dependencies
 make db         # start Postgres
-make migrate    # create the tables
+make migrate    # platform database, company template, every company
 make api        # API on http://localhost:8000
 make web        # web app on http://localhost:5173
 make test       # unit + API tests
@@ -38,15 +38,20 @@ Companies are created by the operator for now (self-serve sign-up comes later):
 
 ```bash
 cd backend
-.venv/bin/python -m app.cli create-tenant --slug acme-trucks --name "Acme Trucks" \
+.venv/bin/python -m app.cli create-company --slug acme-trucks --name "Acme Trucks" \
     --country CA --owner-email owner@acmetrucks.ca
 ```
 
-It prints a one-time link (valid 7 days) for the owner to set a password. Owners must
+Each company gets its own Postgres database and its own database login, which can open that
+database and nothing else (see `docs/adr/0008-database-per-company.md`). It prints a one-time link (valid 7 days) for the owner to set a password. Owners must
 turn on two-step sign-in (an authenticator app) before they can use the app.
 
 For local development set `PARTTRAIL_BASE_DOMAIN=localhost` and `PARTTRAIL_PUBLIC_PORT=5173`,
 then open `http://acme-trucks.localhost:5173`.
+
+Upgrading from before Day 14b? Development databases made before each company had its own
+database won't migrate: run `docker compose down -v` (deletes local data), then `make db`,
+`make migrate` and `create-company` again.
 
 ## Status
 
@@ -56,6 +61,6 @@ Working now: sign-in with 2-step codes, the QuickBooks connection, import and on
 search, the Home dashboard, Customers (invoices filtered by part number), Parts ("What did I
 charge…"), and Settings (QuickBooks, time zone, team invitations).
 
-To try it: after `make migrate`, create a company with the `create-tenant` command above, open the
+To try it: after `make migrate`, create a company with the `create-company` command above, open the
 invitation link it prints (replace the host with `acme-trucks.localhost:5173`), set a password,
 connect the QuickBooks sandbox in Settings, then press "Import from QuickBooks".

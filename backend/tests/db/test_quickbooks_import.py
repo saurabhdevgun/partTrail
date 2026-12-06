@@ -166,18 +166,18 @@ def status_of(owner: SignedIn) -> dict[str, Any]:
     return {"running": body["running"], **{e["entity"]: e for e in body["entities"]}}
 
 
-def query(engine: Engine, company: Company, sql: str, **params: Any) -> list[Any]:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def query(company: Company, sql: str, **params: Any) -> list[Any]:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return [tuple(r) for r in conn.execute(text(sql), params).all()]
 
 
-def scalar(engine: Engine, company: Company, sql: str) -> Any:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def scalar(company: Company, sql: str) -> Any:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return conn.execute(text(sql)).scalar()
 
 
-def last_audit(engine: Engine, company: Company, action: str) -> Any:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def last_audit(company: Company, action: str) -> Any:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return conn.execute(
             text("SELECT details FROM audit_log WHERE action = :a ORDER BY seq DESC LIMIT 1"),
             {"a": action},
@@ -195,7 +195,7 @@ def test_owner_imports_everything(owner: SignedIn, company: Company, engine: Eng
     assert response.status_code == 202, response.text
     assert response.json() == {"started": True}
 
-    details = last_audit(engine, company, "quickbooks_imported")
+    details = last_audit(company, "quickbooks_imported")
     assert details["quickbooks_calls"] == len(ALL_KEYS)
     assert details["customers"] == {"inserted": 2, "updated": 0, "skipped": 2, "removed": 0}
     assert details["items"] == {"inserted": 2, "updated": 0, "skipped": 1, "removed": 0}
@@ -213,7 +213,6 @@ def test_owner_imports_everything(owner: SignedIn, company: Company, engine: Eng
 def test_names_and_parts(owner: SignedIn, company: Company, engine: Engine) -> None:
     run(owner)
     assert query(
-        engine,
         company,
         "SELECT qbo_id, display_name, email, billing_city, balance, active "
         "FROM customers ORDER BY qbo_id",
@@ -222,7 +221,8 @@ def test_names_and_parts(owner: SignedIn, company: Company, engine: Engine) -> N
         ("59", "Old Fleet Co", None, None, Decimal("0.00"), False),
     ]
     assert query(
-        engine, company, "SELECT part_number, part_number_norm FROM items WHERE qbo_id = '11'"
+        company,
+        "SELECT part_number, part_number_norm FROM items WHERE qbo_id = '11'",
     ) == [("bc 3030", "BC3030")]
 
 
@@ -231,7 +231,6 @@ def test_invoices_link_to_customers_and_parts(
 ) -> None:
     run(owner)
     lines = query(
-        engine,
         company,
         "SELECT l.line_num, i.qbo_id, l.qty, l.unit_price, l.amount FROM sales_lines l "
         "JOIN sales_documents d ON d.id = l.document_id LEFT JOIN items i ON i.id = l.item_id "
@@ -244,7 +243,6 @@ def test_invoices_link_to_customers_and_parts(
     ]
     # The special-price history works straight away.
     assert query(
-        engine,
         company,
         "SELECT customer_name, part_number, last_price, list_price, last_sold_on "
         "FROM v_last_customer_price",
@@ -256,7 +254,6 @@ def test_invoices_link_to_customers_and_parts(
 def test_purchases_and_payments(owner: SignedIn, company: Company, engine: Engine) -> None:
     run(owner)
     assert query(
-        engine,
         company,
         "SELECT d.doc_type::text, v.display_name, d.payment_method, d.total, d.balance, "
         "d.currency FROM purchase_documents d LEFT JOIN vendors v ON v.id = d.vendor_id "
@@ -267,12 +264,10 @@ def test_purchases_and_payments(owner: SignedIn, company: Company, engine: Engin
         ("expense", "Fleetline Supply", "credit_card", Decimal("269.62"), Decimal("0.00"), "CAD"),
     ]
     assert query(
-        engine,
         company,
         "SELECT l.account_name, l.unit_cost FROM purchase_lines l ORDER BY l.line_num",
     ) == [(None, Decimal("62.0000")), ("Freight", None)]
     assert query(
-        engine,
         company,
         "SELECT p.payment_type::text, c.display_name, v.display_name, p.payment_method, p.total "
         "FROM payments p LEFT JOIN customers c ON c.id = p.customer_id "
@@ -308,7 +303,7 @@ def test_running_again_updates_and_removes_deleted_transactions(
 
     run(owner)
 
-    details = last_audit(engine, company, "quickbooks_imported")
+    details = last_audit(company, "quickbooks_imported")
     assert details["customers"] == {"inserted": 0, "updated": 2, "skipped": 2, "removed": 0}
     assert details["invoices"] == {"inserted": 0, "updated": 1, "skipped": 2, "removed": 0}
     assert details["sales_receipts"]["removed"] == 0
@@ -318,22 +313,20 @@ def test_running_again_updates_and_removes_deleted_transactions(
         "skipped": 0,
         "removed": 1,
     }
-    assert scalar(engine, company, "SELECT count(*) FROM customers") == 2
-    assert scalar(engine, company, "SELECT display_name FROM customers WHERE qbo_id = '58'") == (
+    assert scalar(company, "SELECT count(*) FROM customers") == 2
+    assert scalar(company, "SELECT display_name FROM customers WHERE qbo_id = '58'") == (
         "Ridgeway Haulage Ltd"
     )
     assert query(
-        engine,
         company,
         "SELECT l.qty, l.unit_price FROM sales_lines l JOIN sales_documents d "
         "ON d.id = l.document_id WHERE d.qbo_id = '204'",
     ) == [(Decimal("3.0000"), Decimal("80.0000"))]
-    assert scalar(engine, company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '190'") == 1
-    assert (
-        scalar(engine, company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '1033'") == 1
-    )
+    assert scalar(company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '190'") == 1
+    assert scalar(company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '1033'") == 1
     assert query(
-        engine, company, "SELECT qbo_id FROM payments WHERE payment_type = 'customer_payment'"
+        company,
+        "SELECT qbo_id FROM payments WHERE payment_type = 'customer_payment'",
     ) == [("301",)]
 
 
@@ -341,7 +334,7 @@ def test_other_companies_never_see_the_rows(
     owner: SignedIn, engine: Engine, tenant_b: SeededTenant
 ) -> None:
     run(owner)
-    with tenant_transaction(engine, tenant_b.id) as conn:
+    with tenant_transaction(tenant_b.engine, tenant_b.id) as conn:
         assert (
             conn.execute(text("SELECT count(*) FROM sales_documents WHERE qbo_id = '204'")).scalar()
             == 0
@@ -366,14 +359,14 @@ def test_large_imports_are_written_in_batches(
     ]
     cipher: TenantCipher = app.state.cipher
     client = importer.open_client(
-        engine, cipher, oauth_for(app, intuit), intuit.client(), company.tenant_id
+        company.engine, cipher, oauth_for(app, intuit), intuit.client(), company.tenant_id
     )
     entities = (importer.MASTER_DATA[2], importer.TRANSACTIONS[0])  # parts, then invoices
     results = importer.import_all(
-        engine, company.tenant_id, client, entities=entities, batch_size=3
+        company.engine, company.tenant_id, client, entities=entities, batch_size=3
     )
     assert results[1] == importer.EntityResult("invoices", count, count, 0, 0, 0)
-    assert scalar(engine, company, "SELECT count(*) FROM sales_lines") == count
+    assert scalar(company, "SELECT count(*) FROM sales_lines") == count
 
 
 # ---------------------------------------------------------------------------------------------
@@ -406,15 +399,15 @@ def test_not_connected(company: Company, intuit: FakeIntuit) -> None:
 
 
 def test_needs_reconnect(owner: SignedIn, company: Company, engine: Engine) -> None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(text("UPDATE qbo_connections SET status = 'needs_reauth'"))
     r = run(owner)
     assert r.status_code == 409
     assert "connected again" in r.json()["detail"]
 
 
-def expire_access_token(engine: Engine, company: Company) -> None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def expire_access_token(company: Company) -> None:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(
             text("UPDATE qbo_connections SET access_token_expires_at = now() - interval '1 hour'")
         )
@@ -423,7 +416,7 @@ def expire_access_token(engine: Engine, company: Company) -> None:
 def test_intuit_revoked_us(
     owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    expire_access_token(engine, company)
+    expire_access_token(company)
     intuit.refresh_tokens.clear()  # Intuit no longer knows our refresh token
     assert run(owner).status_code == 409
     assert owner.client.get(BASE).json()["status"] == "needs_reauth"
@@ -432,13 +425,13 @@ def test_intuit_revoked_us(
 def test_intuit_sign_in_down(
     owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    expire_access_token(engine, company)
+    expire_access_token(company)
     intuit.token_endpoint_down = True
     assert run(owner).status_code == 503
 
 
 def test_one_import_at_a_time(owner: SignedIn, company: Company, engine: Engine) -> None:
-    with importer.import_lock(engine, company.tenant_id):
+    with importer.import_lock(company.engine, company.tenant_id):
         assert status_of(owner)["running"] is True
         r = run(owner)
     assert r.status_code == 409
@@ -462,7 +455,7 @@ def test_quickbooks_error_part_way(
     assert status["vendors"]["last_error"] == "QuickBooks error 400: Something odd"
     assert status["vendors"]["record_count"] is None
     assert "items" not in status
-    assert last_audit(engine, company, "quickbooks_import_failed") == {
+    assert last_audit(company, "quickbooks_import_failed") == {
         "error": "QboApiError",
         "quickbooks_calls": 2,
     }
@@ -478,12 +471,12 @@ def test_a_racing_second_import_steps_aside(
     owner: SignedIn, company: Company, engine: Engine, app: FastAPI, intuit: FakeIntuit
 ) -> None:
     client = importer.open_client(
-        engine, app.state.cipher, oauth_for(app, intuit), intuit.client(), company.tenant_id
+        company.engine, app.state.cipher, oauth_for(app, intuit), intuit.client(), company.tenant_id
     )
-    with importer.import_lock(engine, company.tenant_id):
-        run_import(engine, company.tenant_id, client, uuid4(), None)
+    with importer.import_lock(company.engine, company.tenant_id):
+        run_import(company.engine, company.tenant_id, client, uuid4(), None)
     assert client.calls["read"] == 0
-    assert last_audit(engine, company, "quickbooks_import_failed") is None
+    assert last_audit(company, "quickbooks_import_failed") is None
 
 
 def test_unexpected_failure_is_recorded(company: Company, engine: Engine) -> None:
@@ -493,8 +486,8 @@ def test_unexpected_failure_is_recorded(company: Company, engine: Engine) -> Non
     with httpx.Client() as http:
         client = QboClient(http, "sandbox", "1", broken, limiter=RateLimiter(per_minute=10**6))
         with pytest.raises(qbo.NeedsReconnect):
-            importer.import_all(engine, company.tenant_id, client)
-    with tenant_transaction(engine, company.tenant_id) as conn:
+            importer.import_all(company.engine, company.tenant_id, client)
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         error = conn.execute(
             text("SELECT last_error FROM sync_state WHERE entity = 'customers'")
         ).scalar()

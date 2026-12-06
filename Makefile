@@ -7,8 +7,8 @@ setup:            ## Install backend and frontend dependencies
 db:               ## Start local Postgres (needs Docker)
 	docker compose up -d db
 
-migrate:          ## Apply database migrations
-	cd backend && .venv/bin/alembic upgrade head
+migrate:          ## Update the platform database, the template and every company database
+	cd backend && .venv/bin/python -m app.cli migrate
 
 api:              ## Run the API on http://localhost:8000
 	cd backend && .venv/bin/uvicorn app.main:create_app --factory --reload --no-access-log

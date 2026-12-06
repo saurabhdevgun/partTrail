@@ -22,6 +22,7 @@ from app.api import lookups as lookups_api
 from app.api import money as money_api
 from app.api import quickbooks as quickbooks_api
 from app.api import users as users_api
+from app.companies import CompanyDatabases, Directory
 from app.core.config import Settings, get_settings
 from app.core.logs import get_logger, request_id_var, setup_logging, tenant_var, user_var
 from app.core.security_headers import SecurityHeadersMiddleware
@@ -63,7 +64,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.ai_http.close()
         if application.state.tracer_provider is not None:
             application.state.tracer_provider.shutdown()
-        application.state.engine.dispose()
+        application.state.databases.dispose_all()
+        application.state.platform_engine.dispose()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -74,7 +76,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/openapi.json" if docs else None,
     )
     app.state.settings = settings
-    app.state.engine = make_engine(settings)  # connects lazily, on first use
+    # The company directory; each company's own database is reached through `databases`.
+    app.state.platform_engine = make_engine(settings)  # connects lazily, on first use
+    app.state.directory = Directory(app.state.platform_engine)
+    app.state.databases = CompanyDatabases(settings)
     app.state.cipher = build_cipher(settings)
     app.state.realm_index = build_realm_index(settings)
     app.state.audit_signer = build_audit_signer(settings)
@@ -83,7 +88,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ai_http = httpx.Client(follow_redirects=False)
     app.state.tracer_provider = make_provider(settings.phoenix_endpoint)
     app.state.ai = Gateway(
-        app.state.engine,
         app.state.cipher,
         settings,
         app.state.ai_http,

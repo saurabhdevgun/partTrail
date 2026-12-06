@@ -203,14 +203,12 @@ class Answer:
 class Gateway:
     def __init__(
         self,
-        engine: Engine,
         cipher: TenantCipher,
         settings: Settings,
         http: httpx.Client,
         redactor: Redactor,
         tracer: Tracer | None = None,
     ) -> None:
-        self.engine = engine
         self.cipher = cipher
         self.settings = settings
         self.http = http
@@ -234,6 +232,7 @@ class Gateway:
 
     def complete(
         self,
+        engine: Engine,
         tenant_id: UUID,
         user_id: UUID | None,
         *,
@@ -247,7 +246,7 @@ class Gateway:
         unmask: bool = True,
     ) -> Answer:
         masker = masker or Masker()
-        with tenant_transaction(self.engine, tenant_id) as conn:
+        with tenant_transaction(engine, tenant_id) as conn:
             config = load(conn)
             if require_enabled and not config.enabled:
                 raise AiDisabled
@@ -273,7 +272,7 @@ class Gateway:
                 completion = providers.call(self.http, config.provider, request, key)
             except providers.ProviderError as exc:
                 span.failed(exc.kind, exc.message)
-                self._record(tenant_id, user_id, purpose, config, 0, 0, started, ok=False)
+                self._record(engine, tenant_id, user_id, purpose, config, 0, 0, started, ok=False)
                 log.warning(
                     "ai.call.failed",
                     extra={"provider": config.provider, "kind": exc.kind, "status": exc.status},
@@ -282,6 +281,7 @@ class Gateway:
             cost = catalogue.cost(config.model, completion.input_tokens, completion.output_tokens)
             span.answer(completion.text, completion.input_tokens, completion.output_tokens, cost)
         duration = self._record(
+            engine,
             tenant_id,
             user_id,
             purpose,
@@ -315,6 +315,7 @@ class Gateway:
 
     def _record(
         self,
+        engine: Engine,
         tenant_id: UUID,
         user_id: UUID | None,
         purpose: str,
@@ -326,7 +327,7 @@ class Gateway:
         ok: bool,
     ) -> int:
         duration = int((time.monotonic() - started) * 1000)
-        with tenant_transaction(self.engine, tenant_id) as conn:
+        with tenant_transaction(engine, tenant_id) as conn:
             conn.execute(
                 text(
                     "INSERT INTO ai_usage (tenant_id, user_id, purpose, provider, model, "

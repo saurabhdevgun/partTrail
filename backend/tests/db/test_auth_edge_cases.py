@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from sqlalchemy import Engine, text
 
 from app import audit
-from app.db.session import tenant_transaction
+from app.db.session import no_tenant_transaction, tenant_transaction
 from app.security import build_cipher, reseal_tenant
 
 from .helpers import PASSWORD, Company, client_for, code, csrf, owner_with_2fa
@@ -35,7 +35,7 @@ def test_code_step_when_already_signed_in(company: Company) -> None:
 
 def test_code_step_after_account_locked_ends_the_session(company: Company, engine: Engine) -> None:
     headers = pending_login(company)
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text("UPDATE users SET locked_until = now() + interval '15 minutes' WHERE email = :e"),
             {"e": company.owner_email},
@@ -79,7 +79,7 @@ def test_wrong_code_while_turning_on_2fa(company: Company) -> None:
 
 def test_active_sessions_record_when_they_were_last_used(company: Company, engine: Engine) -> None:
     owner = owner_with_2fa(company)
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text(
                 "UPDATE sessions SET last_seen_at = now() - interval '5 minutes' "
@@ -88,7 +88,7 @@ def test_active_sessions_record_when_they_were_last_used(company: Company, engin
             {"t": company.tenant_id},
         )
     assert owner.client.get("/api/auth/me").status_code == 200
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         age = conn.execute(
             text(
                 "SELECT extract(epoch FROM now() - max(last_seen_at)) FROM sessions "
@@ -124,13 +124,13 @@ def test_second_invite_for_the_same_person_is_refused_after_the_first_is_used(
     assert second.status_code == 409
 
 
-def test_anchoring_an_empty_log_does_nothing(app: FastAPI, engine: Engine) -> None:
-    with engine.begin() as conn:
-        conn.exec_driver_sql("SET LOCAL ROLE parttrail_app")
+def test_anchoring_an_empty_log_does_nothing(app: FastAPI, company: Company) -> None:
+    # A second tenant row inside the company's database has an empty log of its own.
+    with no_tenant_transaction(company.engine) as conn:
         tid = conn.execute(
             text("SELECT create_tenant(:s, 'Quiet Co')"), {"s": f"quiet-{uuid.uuid4().hex[:8]}"}
         ).scalar_one()
-    with tenant_transaction(engine, tid) as conn:
+    with tenant_transaction(company.engine, tid) as conn:
         assert audit.anchor(conn, app.state.audit_signer, tid) is None
 
 
@@ -139,5 +139,5 @@ def test_reseal_skips_values_already_on_the_newest_key(
 ) -> None:
     owner_with_2fa(company)
     cipher = build_cipher(app.state.settings)
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         assert reseal_tenant(conn, cipher, company.tenant_id) == 0

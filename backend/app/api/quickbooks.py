@@ -30,9 +30,10 @@ from starlette.concurrency import run_in_threadpool
 
 from app.auth import service
 from app.auth.permissions import Permission
+from app.companies import CompanyDatabases, Directory
 from app.core.keyring import TenantCipher
 from app.core.logs import get_logger
-from app.db.session import no_tenant_transaction, tenant_transaction
+from app.db.session import tenant_transaction
 from app.quickbooks import connection as qbo
 from app.quickbooks import importer, retention, sync, webhooks
 from app.quickbooks.client import QboApiError, QboClient
@@ -43,6 +44,8 @@ from app.tenancy import SLUG_RE
 from .deps import (
     Auth,
     CipherDep,
+    DatabasesDep,
+    DirectoryDep,
     EngineDep,
     FullSessionDep,
     RealmIndexDep,
@@ -117,7 +120,7 @@ def connect(auth: OwnerDep, engine: EngineDep, oauth: OAuthDep) -> ConnectOut:
 @router.get("/callback")
 def callback(
     settings: SettingsDep,
-    engine: EngineDep,
+    directory: DirectoryDep,
     state: str = "",
     code: str = "",
     realm_id: Annotated[str, Query(alias="realmId")] = "",
@@ -128,9 +131,7 @@ def callback(
     if parts is None or not SLUG_RE.match(parts[0]):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This QuickBooks link is not valid.")
     slug = parts[0]
-    with no_tenant_transaction(engine) as conn:
-        exists = conn.execute(text("SELECT tenant_id_for_slug(:s)"), {"s": slug}).scalar_one()
-    if exists is None:
+    if directory.by_slug(slug) is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This QuickBooks link is not valid.")
     query = urlencode({"state": state, "code": code, "realmId": realm_id, "error": error})
     return RedirectResponse(
@@ -153,6 +154,7 @@ def finish(
     engine: EngineDep,
     cipher: CipherDep,
     realm_index: RealmIndexDep,
+    directory: DirectoryDep,
     oauth: OAuthDep,
     http: HttpDep,
     state: str = "",
@@ -180,7 +182,7 @@ def finish(
     # 2. Refuse a QuickBooks company that belongs elsewhere before using the code.
     with tenant_transaction(engine, auth.tenant.id) as conn:
         try:
-            qbo.check_realm(conn, realm_index, auth.tenant.id, realm_id)
+            qbo.check_realm(conn, directory, realm_index, auth.tenant.id, realm_id)
         except qbo.ConnectError as err:
             problem = err.code
     if problem:
@@ -254,7 +256,11 @@ class DeleteDataIn(BaseModel):
 
 @router.post("/delete-data")
 def delete_data(
-    body: DeleteDataIn, request: Request, auth: OwnerDep, engine: EngineDep
+    body: DeleteDataIn,
+    request: Request,
+    auth: OwnerDep,
+    engine: EngineDep,
+    directory: DirectoryDep,
 ) -> dict[str, int]:
     """Delete everything copied from QuickBooks now, instead of 30 days after disconnecting."""
     if body.confirm.strip().lower() != auth.tenant.slug:
@@ -276,6 +282,7 @@ def delete_data(
                 ip=client_ip(request),
                 details={"reason": "owner_request", **counts},
             )
+        directory.release_realm(tenant_id)
     except importer.ImportBusy as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "An import is running. Try again when it finishes."
@@ -408,7 +415,8 @@ async def receive_webhook(
     request: Request,
     background: BackgroundTasks,
     settings: SettingsDep,
-    engine: EngineDep,
+    directory: DirectoryDep,
+    databases: DatabasesDep,
     realm_index: RealmIndexDep,
     cipher: CipherDep,
     http: HttpDep,
@@ -425,24 +433,24 @@ async def receive_webhook(
     if not webhooks.signature_ok(body, request.headers.get("intuit-signature"), verifier):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Bad signature.")
     realms = webhooks.changed_realms(body)
-    tenants = await run_in_threadpool(_request_syncs, engine, realm_index, realms)
+    targets = await run_in_threadpool(_request_syncs, directory, databases, realm_index, realms)
     oauth = get_oauth(settings, http)
-    for tenant_id in tenants:
+    for engine, tenant_id in targets:
         background.add_task(run_sync, engine, tenant_id, cipher, oauth, http)
-    return {"companies": len(tenants)}
+    return {"companies": len(targets)}
 
 
-def _request_syncs(engine: Engine, realm_index: RealmIndex, realms: set[str]) -> list[UUID]:
-    tenants = []
+def _request_syncs(
+    directory: Directory, databases: CompanyDatabases, realm_index: RealmIndex, realms: set[str]
+) -> list[tuple[Engine, UUID]]:
+    targets = []
     for realm in sorted(realms):
-        with no_tenant_transaction(engine) as conn:
-            tenant_id = conn.execute(
-                text("SELECT tenant_id_for_realm(:r)"), {"r": realm_index.digest(realm)}
-            ).scalar_one_or_none()
-        if tenant_id is not None:  # not ours (any more): ignore
-            sync.request_sync(engine, tenant_id)
-            tenants.append(tenant_id)
-    return tenants
+        company = directory.company_for_realm(realm_index.digest(realm))
+        if company is not None:  # not ours (any more): ignore
+            engine = databases.engine(company)
+            sync.request_sync(engine, company.id)
+            targets.append((engine, company.id))
+    return targets
 
 
 def run_sync(

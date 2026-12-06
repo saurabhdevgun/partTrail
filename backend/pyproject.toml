@@ -59,6 +59,8 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]  # asserts and fake test passwords
+# Fixtures are imported here to share them; pytest then passes them in by parameter name.
+"tests/db/conftest.py" = ["S101", "S105", "S106", "F811"]
 # Search SQL is assembled only from fixed fragments chosen by enum keys; everything a person
 # types is a bound parameter (see the module docstrings).
 "app/search/**" = ["S608"]

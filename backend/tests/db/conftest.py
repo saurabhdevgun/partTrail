@@ -22,9 +22,14 @@ if not IN_CI:
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
-from sqlalchemy import Engine, create_engine, text  # noqa: E402
+from sqlalchemy import Engine, create_engine, pool, text  # noqa: E402
 
+from app import provisioning  # noqa: E402
+from app.companies import Company, CompanyDatabases, Directory, admin_url  # noqa: E402
+from app.core.config import Settings  # noqa: E402
 from app.db.session import tenant_transaction  # noqa: E402
+
+from .helpers import TEMPLATE  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[2]
 DB_URL = os.environ.get("PARTTRAIL_DATABASE_URL", "")
@@ -53,39 +58,84 @@ TENANT_TABLES = (
 )
 
 
-def alembic_config() -> Config:
-    cfg = Config(str(BACKEND / "alembic.ini"))
-    cfg.attributes["database_url"] = DB_URL
+def alembic_config(url: str, section: str = "alembic") -> Config:
+    cfg = Config(str(BACKEND / "alembic.ini"), ini_section=section)
+    cfg.attributes["database_url"] = url
     return cfg
 
 
+def _drop_registered(settings: Settings, platform: Engine) -> None:
+    """Drop the company databases a previous (interrupted) run left behind, by name from the
+    directory, so a developer's own companies on the same server are never touched."""
+    with platform.connect() as conn:
+        exists = conn.execute(text("SELECT to_regclass('public.companies') IS NOT NULL")).scalar()
+        names = (
+            conn.execute(text("SELECT db_name FROM companies")).scalars().all() if exists else []
+        )
+    for name in names:
+        provisioning.drop_database(settings, name)
+
+
 @pytest.fixture(scope="session")
-def engine() -> Iterator[Engine]:
+def engine(settings: Settings) -> Iterator[Engine]:
+    """The platform database, as the admin. Company databases come from the template."""
     if not DB_URL:
         if IN_CI:
             pytest.fail("PARTTRAIL_DATABASE_URL must be set in CI")
         pytest.skip("PARTTRAIL_DATABASE_URL not set")
-    cfg = alembic_config()
-    # Prove the migration runs both ways, then leave the schema in place for the tests.
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
-    eng = create_engine(DB_URL)
-    yield eng
-    eng.dispose()
-    command.downgrade(cfg, "base")
+    platform = create_engine(DB_URL, poolclass=pool.NullPool)
+    _drop_registered(settings, platform)
+    provisioning.drop_database(settings, TEMPLATE)
+    # Prove both chains of migrations run both ways, then leave the latest schema in place.
+    platform_cfg = alembic_config(DB_URL, "platform")
+    for step in (command.downgrade, command.upgrade, command.downgrade, command.upgrade):
+        step(platform_cfg, "base" if step is command.downgrade else "head")
+    provisioning.ensure_template(settings)
+    template_cfg = alembic_config(admin_url(settings, TEMPLATE).render_as_string(False))
+    for step in (command.downgrade, command.upgrade):
+        step(template_cfg, "base" if step is command.downgrade else "head")
+    yield platform
+    _drop_registered(settings, platform)
+    with platform.begin() as conn:
+        conn.execute(text("DELETE FROM companies"))
+    provisioning.drop_database(settings, TEMPLATE)
+    command.downgrade(platform_cfg, "base")
+    platform.dispose()
+
+
+@pytest.fixture(scope="session")
+def databases(settings: Settings, engine: Engine) -> Iterator[CompanyDatabases]:
+    found = CompanyDatabases(settings, pool_size=1, max_overflow=3)
+    yield found
+    found.dispose_all()
+
+
+@pytest.fixture(scope="session")
+def directory(engine: Engine) -> Directory:
+    return Directory(engine, ttl=0)  # no caching: tests change companies and look again
+
+
+def admin_engine(settings: Settings, record: Company) -> Engine:
+    """The admin login on one company's database: for checks the app itself may not make."""
+    return create_engine(admin_url(settings, record.db_name), poolclass=pool.NullPool)
 
 
 @dataclass(frozen=True)
 class SeededTenant:
     id: uuid.UUID
     slug: str
+    engine: Engine  # the company's own login on its own database
+    admin: Engine  # the admin login on the same database
+    db_name: str
     customer_id: uuid.UUID
     vendor_id: uuid.UUID
     item_id: uuid.UUID
     sales_doc_id: uuid.UUID
     purchase_doc_id: uuid.UUID
+
+    @property
+    def record(self) -> Company:
+        return Company(self.id, self.slug, "", self.db_name, None, "active", frozenset())
 
 
 def seed_realm_hash(slug: str) -> bytes:
@@ -93,19 +143,22 @@ def seed_realm_hash(slug: str) -> bytes:
     return hashlib.sha256(f"realm-{slug}".encode()).digest()
 
 
-def create_tenant(engine: Engine, name: str) -> tuple[uuid.UUID, str]:
+def new_company(
+    settings: Settings, databases: CompanyDatabases, name: str
+) -> tuple[provisioning.NewCompany, Engine, Engine]:
     slug = f"{name.lower().replace(' ', '-')}-{uuid.uuid4().hex[:8]}"
-    with engine.begin() as conn:
-        conn.exec_driver_sql("SET LOCAL ROLE parttrail_app")
-        tid = conn.execute(
-            text("SELECT create_tenant(:s, :n)"), {"s": slug, "n": name}
-        ).scalar_one()
-    return tid, slug
+    made = provisioning.create_company(settings, slug, name, "CA", f"owner@{slug}.example.com")
+    return made, databases.engine(made.company), admin_engine(settings, made.company)
 
 
-def seed_tenant(engine: Engine, name: str) -> SeededTenant:
-    """One row in every tenant table, written through the app role like the real app."""
-    tid, slug = create_tenant(engine, name)
+def seed_tenant(settings: Settings, databases: CompanyDatabases, name: str) -> SeededTenant:
+    """A company with one row in every tenant table, written through its own login."""
+    made, engine, admin = new_company(settings, databases, name)
+    return seed_rows(engine, admin, made.company.id, made.company.slug, name)
+
+
+def seed_rows(engine: Engine, admin: Engine, tid: uuid.UUID, slug: str, name: str) -> SeededTenant:
+    """One row in every tenant table for tenant `tid`, through the app role."""
     with tenant_transaction(engine, tid) as conn:
 
         def insert(sql: str, **params: object) -> uuid.UUID:
@@ -221,19 +274,23 @@ def seed_tenant(engine: Engine, name: str) -> SeededTenant:
             ),
             {"t": tid, "h": os.urandom(32), "m": os.urandom(16), "e": os.urandom(16)},
         )
-    return SeededTenant(tid, slug, customer, vendor, item, sales_doc, purchase_doc)
+    with engine.connect() as conn:
+        db_name = conn.execute(text("SELECT current_database()")).scalar_one()
+    return SeededTenant(
+        tid, slug, engine, admin, db_name, customer, vendor, item, sales_doc, purchase_doc
+    )
 
 
 @pytest.fixture(scope="session")
-def tenant_a(engine: Engine) -> SeededTenant:
-    return seed_tenant(engine, "Acme Trucks")
+def tenant_a(settings: Settings, databases: CompanyDatabases) -> SeededTenant:
+    return seed_tenant(settings, databases, "Acme Trucks")
 
 
 @pytest.fixture(scope="session")
-def tenant_b(engine: Engine) -> SeededTenant:
-    return seed_tenant(engine, "Bolt Parts")
+def tenant_b(settings: Settings, databases: CompanyDatabases) -> SeededTenant:
+    return seed_tenant(settings, databases, "Bolt Parts")
 
 
 # API fixtures shared by every test module in this folder.
 from .ai_fakes import models, spans  # noqa: E402, F401
-from .helpers import app, company, settings  # noqa: E402, F401
+from .helpers import app, company, extra_companies, settings  # noqa: E402, F401

@@ -34,7 +34,7 @@ Then:
 set -a; source .env; set +a      # load the settings into this Terminal
 make setup && make db && make migrate
 cd backend
-.venv/bin/python -m app.cli create-tenant --slug demo --name "Demo Parts" --owner-email you@example.com
+.venv/bin/python -m app.cli create-company --slug demo --name "Demo Parts" --owner-email you@example.com
 ```
 
 Copy the token from the printed link (the part after `#token=`) and set your password:

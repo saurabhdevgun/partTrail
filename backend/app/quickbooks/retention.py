@@ -12,6 +12,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Engine, text
 
+from app.db.session import tenant_transaction
 from app.quickbooks.connection import RETENTION
 
 # Children before parents, so foreign keys never block a delete.
@@ -38,18 +39,16 @@ def purge(conn: Connection) -> dict[str, int]:
     return counts
 
 
-def due_for_purge(engine: Engine) -> list[tuple[UUID, str]]:
-    """Companies whose QuickBooks link has been gone longer than the retention period.
-
-    Runs on the operator connection (the daily job), which sees every company.
-    """
-    with engine.begin() as conn:
-        rows = conn.execute(
-            text(
-                "SELECT t.id, t.slug FROM qbo_connections c JOIN tenants t ON t.id = c.tenant_id "
-                "WHERE c.status <> 'connected' AND c.disconnected_at < now() - :keep "
-                "ORDER BY t.slug"
-            ),
-            {"keep": RETENTION},
-        ).all()
-    return [(row.id, row.slug) for row in rows]
+def due_for_purge(engine: Engine, tenant_id: UUID) -> bool:
+    """Whether this company's QuickBooks link has been gone longer than the retention period.
+    The daily job asks each company's database in turn."""
+    with tenant_transaction(engine, tenant_id) as conn:
+        return bool(
+            conn.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM qbo_connections WHERE status <> 'connected' "
+                    "AND disconnected_at < now() - :keep)"
+                ),
+                {"keep": RETENTION},
+            ).scalar_one()
+        )

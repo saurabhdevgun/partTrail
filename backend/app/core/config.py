@@ -35,7 +35,10 @@ DEV_DATA_KEY = base64.urlsafe_b64encode(b"parttrail-dev-key-NOT-A-SECRET!!").dec
 # Development-only ML-KEM-768 seed (64 bytes) and audit signing seed (32 bytes).
 DEV_KEM_SEED = base64.urlsafe_b64encode(hashlib.sha512(b"parttrail-dev-kem").digest()).decode()
 DEV_AUDIT_SEED = base64.urlsafe_b64encode(hashlib.sha256(b"parttrail-dev-audit").digest()).decode()
+# Development-only key the per-company database passwords are derived from.
+DEV_DB_LOGIN_KEY = base64.urlsafe_b64encode(hashlib.sha256(b"parttrail-dev-db").digest()).decode()
 LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+_DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 
@@ -51,7 +54,17 @@ class Settings(BaseModel):
     environment: Environment = Environment.DEVELOPMENT
     app_name: str = "PartTrail"
     version: str = __version__
+    # The platform database: the company directory only. Each company's data lives in its own
+    # database on the same server (or the host recorded for it), reached with its own login.
     database_url: SecretStr = SecretStr(DEV_DATABASE_URL)
+    # A login that may create databases and roles and run migrations. Used by operator commands
+    # (create-company, migrate), never by the web app. Empty: database_url (development only).
+    admin_database_url: SecretStr = SecretStr("")
+    # Each company's database password is HMAC(db_login_key, its login name): nothing to store.
+    db_login_key: SecretStr = SecretStr(DEV_DB_LOGIN_KEY)
+    # A database kept migrated to the latest schema; new companies are copied from it, which
+    # takes a fraction of a second. Empty: each new company is migrated from scratch.
+    company_template_db: str = ""
     base_domain: str = "parttrail.app"
     allowed_origins: tuple[str, ...] = ()
     log_level: str = "INFO"
@@ -92,10 +105,18 @@ class Settings(BaseModel):
             raise ValueError("base_domain must be a bare domain such as parttrail.app")
         return value
 
-    @field_validator("data_key", "kem_seed", "audit_signing_seed")
+    @field_validator("company_template_db")
+    @classmethod
+    def _check_template(cls, value: str) -> str:
+        if value and not _DB_NAME_RE.match(value):
+            raise ValueError("company_template_db must be a plain lower-case database name")
+        return value
+
+    @field_validator("data_key", "kem_seed", "audit_signing_seed", "db_login_key")
     @classmethod
     def _check_key_material(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
-        expected = {"data_key": 32, "kem_seed": 64, "audit_signing_seed": 32}[info.field_name or ""]
+        sizes = {"data_key": 32, "kem_seed": 64, "audit_signing_seed": 32, "db_login_key": 32}
+        expected = sizes[info.field_name or ""]
         try:
             raw = base64.urlsafe_b64decode(value.get_secret_value().encode())
         except (binascii.Error, ValueError) as exc:
@@ -139,6 +160,8 @@ class Settings(BaseModel):
             raise ValueError("production needs PARTTRAIL_KEM_SEED set")
         if self.audit_signing_seed.get_secret_value() == DEV_AUDIT_SEED:
             raise ValueError("production needs PARTTRAIL_AUDIT_SIGNING_SEED set")
+        if self.db_login_key.get_secret_value() == DEV_DB_LOGIN_KEY:
+            raise ValueError("production needs PARTTRAIL_DB_LOGIN_KEY set")
         if self.base_domain == "localhost":
             raise ValueError("production cannot use localhost as base_domain")
         if not self.qbo_client_id or not self.qbo_client_secret.get_secret_value():
@@ -172,6 +195,14 @@ class Settings(BaseModel):
         return base64.urlsafe_b64decode(self.data_key.get_secret_value().encode())
 
     @property
+    def admin_url(self) -> str:
+        return self.admin_database_url.get_secret_value() or self.database_url.get_secret_value()
+
+    @property
+    def db_login_key_bytes(self) -> bytes:
+        return base64.urlsafe_b64decode(self.db_login_key.get_secret_value().encode())
+
+    @property
     def kem_seed_bytes(self) -> bytes:
         return base64.urlsafe_b64decode(self.kem_seed.get_secret_value().encode())
 
@@ -187,6 +218,9 @@ class Settings(BaseModel):
         for field in (
             "environment",
             "database_url",
+            "admin_database_url",
+            "db_login_key",
+            "company_template_db",
             "base_domain",
             "log_level",
             "data_key",

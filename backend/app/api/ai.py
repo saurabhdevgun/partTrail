@@ -216,10 +216,11 @@ def explained_failures() -> Iterator[None]:
 
 
 @router.post("/test", response_model=TestOut)
-def test_connection(auth: OwnerDep, gateway: GatewayDep) -> TestOut:
+def test_connection(auth: OwnerDep, engine: EngineDep, gateway: GatewayDep) -> TestOut:
     """Check the chosen model and key answer. Sends no company data."""
     with explained_failures():
         answer = gateway.complete(
+            engine,
             auth.tenant.id,
             auth.session.user_id,
             purpose="connection_test",

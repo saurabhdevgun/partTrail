@@ -183,8 +183,8 @@ def names(body: dict[str, Any], key: str = "customers") -> list[str]:
     return [row["display_name"] for row in body[key]]
 
 
-def customer_id(engine: Engine, company: Company, qbo_id: str) -> str:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def customer_id(company: Company, qbo_id: str) -> str:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return str(
             conn.execute(
                 text("SELECT id FROM customers WHERE qbo_id = :q"), {"q": qbo_id}
@@ -192,8 +192,8 @@ def customer_id(engine: Engine, company: Company, qbo_id: str) -> str:
         )
 
 
-def part_id(engine: Engine, company: Company, qbo_id: str) -> str:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def part_id(company: Company, qbo_id: str) -> str:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return str(
             conn.execute(text("SELECT id FROM items WHERE qbo_id = :q"), {"q": qbo_id}).scalar_one()
         )
@@ -316,7 +316,7 @@ def test_viewers_cannot_see_customers(viewer: TestClient) -> None:
 
 
 def test_customer_detail(owner: SignedIn, company: Company, engine: Engine) -> None:
-    body = get(owner, f"/api/customers/{customer_id(engine, company, '58')}")
+    body = get(owner, f"/api/customers/{customer_id(company, '58')}")
     assert body["display_name"] == "Ridgeway Haulage"
     assert body["overdue_30"] == "610.00"
     assert body["parts_bought"] == 3
@@ -332,7 +332,7 @@ def test_customer_detail(owner: SignedIn, company: Company, engine: Engine) -> N
 
 
 def test_customer_detail_for_sales(sales: TestClient, company: Company, engine: Engine) -> None:
-    body = get(sales, f"/api/customers/{customer_id(engine, company, '58')}")
+    body = get(sales, f"/api/customers/{customer_id(company, '58')}")
     assert body["owes"] is None and body["overdue_30"] is None
     assert body["average_discount_pct"] is not None
 
@@ -341,7 +341,7 @@ def test_unknown_or_other_company_customer(
     owner: SignedIn, engine: Engine, tenant_b: SeededTenant
 ) -> None:
     assert owner.client.get(f"/api/customers/{uuid4()}").status_code == 404
-    with tenant_transaction(engine, tenant_b.id) as conn:
+    with tenant_transaction(tenant_b.engine, tenant_b.id) as conn:
         theirs = conn.execute(text("SELECT id FROM customers LIMIT 1")).scalar_one()
     assert owner.client.get(f"/api/customers/{theirs}").status_code == 404
     assert owner.client.get(f"/api/customers/{theirs}/invoices").status_code == 404
@@ -357,7 +357,7 @@ def invoices_of(client: Any, cid: str, **params: Any) -> Any:
 
 
 def test_all_invoices_newest_first(owner: SignedIn, company: Company, engine: Engine) -> None:
-    body = invoices_of(owner, customer_id(engine, company, "58"))
+    body = invoices_of(owner, customer_id(company, "58"))
     assert [i["doc_number"] for i in body["invoices"]] == ["INV-2041", "INV-2003", "INV-1902"]
     assert body["total"] == 3 and body["all_total"] == 3
     assert body["part_filter"] is None
@@ -373,7 +373,7 @@ def test_all_invoices_newest_first(owner: SignedIn, company: Company, engine: En
 def test_filter_by_part_number(
     owner: SignedIn, company: Company, engine: Engine, typed: str
 ) -> None:
-    body = invoices_of(owner, customer_id(engine, company, "58"), part=typed)
+    body = invoices_of(owner, customer_id(company, "58"), part=typed)
     assert [i["doc_number"] for i in body["invoices"]] == ["INV-2041", "INV-2003"]
     assert body["total"] == 2 and body["all_total"] == 3
     assert body["invoices"][0]["matching_lines"] == [
@@ -399,7 +399,7 @@ def test_filter_by_part_number(
 
 
 def test_part_the_customer_never_bought(owner: SignedIn, company: Company, engine: Engine) -> None:
-    body = invoices_of(owner, customer_id(engine, company, "61"), part="SL-221")
+    body = invoices_of(owner, customer_id(company, "61"), part="SL-221")
     assert body["invoices"] == [] and body["total"] == 0 and body["all_total"] == 1
     summary = body["part_filter"]["summary"]
     assert summary["invoices"] == 0 and summary["last_price"] is None
@@ -409,13 +409,13 @@ def test_part_the_customer_never_bought(owner: SignedIn, company: Company, engin
 def test_part_number_that_does_not_exist(
     owner: SignedIn, company: Company, engine: Engine, typed: str
 ) -> None:
-    body = invoices_of(owner, customer_id(engine, company, "58"), part=typed)
+    body = invoices_of(owner, customer_id(company, "58"), part=typed)
     assert body["invoices"] == []
     assert body["part_filter"]["parts"] == [] and body["part_filter"]["summary"] is None
 
 
 def test_invoice_status_and_dates(owner: SignedIn, company: Company, engine: Engine) -> None:
-    cid = customer_id(engine, company, "58")
+    cid = customer_id(company, "58")
     numbers = lambda **p: [i["doc_number"] for i in invoices_of(owner, cid, **p)["invoices"]]  # noqa: E731
     assert numbers(status="unpaid") == ["INV-2041", "INV-2003"]
     assert numbers(status="paid") == ["INV-1902"]
@@ -429,7 +429,7 @@ def test_invoice_status_and_dates(owner: SignedIn, company: Company, engine: Eng
 def test_sales_see_invoices_but_not_balances(
     sales: TestClient, company: Company, engine: Engine
 ) -> None:
-    cid = customer_id(engine, company, "58")
+    cid = customer_id(company, "58")
     body = invoices_of(sales, cid, part="BC-3030")
     assert body["invoices"][0]["total"] == "1240.00"
     assert body["invoices"][0]["balance"] is None and body["invoices"][0]["status"] is None
@@ -439,7 +439,7 @@ def test_sales_see_invoices_but_not_balances(
 
 
 def test_viewers_cannot_see_invoices(viewer: TestClient, company: Company, engine: Engine) -> None:
-    cid = customer_id(engine, company, "58")
+    cid = customer_id(company, "58")
     assert viewer.get(f"/api/customers/{cid}/invoices").status_code == 403
 
 
@@ -472,7 +472,7 @@ def test_part_search(owner: SignedIn, typed: str, first: str) -> None:
 def test_exact_part_number_beats_partial(
     owner: SignedIn, intuit: FakeIntuit, company: Company, engine: Engine
 ) -> None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(
             text("INSERT INTO items (tenant_id, name, sku) VALUES (:t, 'Chamber kit', 'BC-30301')"),
             {"t": company.tenant_id},
@@ -502,7 +502,7 @@ def test_viewers_see_stock_but_not_prices(viewer: TestClient) -> None:
 def test_part_detail(
     owner: SignedIn, sales: TestClient, viewer: TestClient, company: Company, engine: Engine
 ) -> None:
-    pid = part_id(engine, company, "11")
+    pid = part_id(company, "11")
     body = get(owner, f"/api/parts/{pid}")
     assert body["last_bought"] == {
         "txn_date": ago(18),
@@ -516,12 +516,12 @@ def test_part_detail(
     assert for_sales["customer_prices"]["customers"] == 2
     assert get(viewer, f"/api/parts/{pid}")["customer_prices"] is None
     assert owner.client.get(f"/api/parts/{uuid4()}").status_code == 404
-    never_bought = get(owner, f"/api/parts/{part_id(engine, company, '14')}")
+    never_bought = get(owner, f"/api/parts/{part_id(company, '14')}")
     assert never_bought["last_bought"] is None
 
 
 def test_what_did_i_charge(owner: SignedIn, company: Company, engine: Engine) -> None:
-    pid = part_id(engine, company, "11")
+    pid = part_id(company, "11")
     rows = get(owner, f"/api/parts/{pid}/prices")
     assert [(r["customer_name"], r["last_price"], r["times_bought"]) for r in rows] == [
         ("Ridgeway Haulage", "85.0000", 2),
@@ -531,7 +531,7 @@ def test_what_did_i_charge(owner: SignedIn, company: Company, engine: Engine) ->
     assert [r["customer_name"] for r in get(owner, f"/api/parts/{pid}/prices", customer="map")] == [
         "Maple Freight"
     ]
-    one = get(owner, f"/api/parts/{pid}/prices", customer_id=customer_id(engine, company, "58"))
+    one = get(owner, f"/api/parts/{pid}/prices", customer_id=customer_id(company, "58"))
     assert [r["customer_name"] for r in one] == ["Ridgeway Haulage"]
     assert owner.client.get(f"/api/parts/{uuid4()}/prices").status_code == 404
 
@@ -539,7 +539,7 @@ def test_what_did_i_charge(owner: SignedIn, company: Company, engine: Engine) ->
 def test_prices_need_prices_and_customers(
     viewer: TestClient, company: Company, engine: Engine
 ) -> None:
-    pid = part_id(engine, company, "11")
+    pid = part_id(company, "11")
     assert viewer.get(f"/api/parts/{pid}/prices").status_code == 403
 
 
@@ -553,8 +553,8 @@ def test_prices_need_customers_too(
     monkeypatch.setattr(
         lookups, "can", lambda role, p: p is not Permission.VIEW_CUSTOMERS and real(role, p)
     )
-    pid = part_id(engine, company, "11")
-    cid = customer_id(engine, company, "58")
+    pid = part_id(company, "11")
+    cid = customer_id(company, "58")
     assert owner.client.get(f"/api/parts/{pid}/prices").status_code == 403
     assert owner.client.get(f"/api/customers/{cid}/invoices").status_code == 403
     assert get(owner, "/api/search", q="INV")["invoices"] == []
@@ -612,12 +612,12 @@ def test_a_role_without_prices(
     body = get(owner, "/api/customers")
     assert body["counts"]["special_prices"] is None
     assert {row["special_prices"] for row in body["customers"]} == {None}
-    detail = get(owner, f"/api/customers/{customer_id(engine, company, '58')}")
+    detail = get(owner, f"/api/customers/{customer_id(company, '58')}")
     assert detail["average_discount_pct"] is None and detail["invoices_this_year"] is None
 
 
 def test_inactive_parts_on_request(owner: SignedIn, company: Company, engine: Engine) -> None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(text("UPDATE items SET active = false WHERE qbo_id = '12'"))
     assert "AD-9" not in numbers_of(get(owner, "/api/parts"))
     assert "AD-9" in numbers_of(get(owner, "/api/parts", include_inactive="true"))

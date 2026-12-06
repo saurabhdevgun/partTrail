@@ -1,7 +1,8 @@
 """Operator commands.
 
-    python -m app.cli create-tenant --slug acme-trucks --name "Acme Trucks" \\
-        --country CA --owner-email owner@acmetrucks.ca
+    python -m app.cli migrate                   # platform, template, then every company
+    python -m app.cli create-company --slug acme-trucks --name "Acme Trucks" \\
+        --country CA --owner-email owner@acmetrucks.ca [--feature early_updates]
     python -m app.cli generate-secrets          # fresh production keys, printed once
     python -m app.cli rotate-key --slug acme-trucks
     python -m app.cli anchor-audit [--slug acme-trucks]   # all companies when no slug
@@ -9,6 +10,8 @@
     python -m app.cli audit-public-key           # give this to auditors
 
 New companies are created by you (the operator) for now; self-serve sign-up comes later.
+Each company gets its own database (app/provisioning.py); commands that work on every company
+go through them one at a time, and one company's failure never stops the rest.
 """
 
 from __future__ import annotations
@@ -23,37 +26,15 @@ from uuid import UUID
 import httpx
 from sqlalchemy import Engine, text
 
-from app import audit
+from app import audit, provisioning
 from app.auth import service
-from app.auth.permissions import Role
+from app.companies import Company, CompanyDatabases, Directory
 from app.core.config import Settings
 from app.db.keystore import DbKeyStore
-from app.db.session import make_engine, no_tenant_transaction, tenant_transaction
+from app.db.session import make_engine, tenant_transaction
 from app.quickbooks import importer, retention, sync
 from app.quickbooks.oauth import IntuitOAuth
 from app.security import build_audit_signer, build_cipher, reseal_tenant
-
-
-@dataclass(frozen=True)
-class ProvisionedTenant:
-    tenant_id: UUID
-    slug: str
-    invite_token: str
-    invite_url: str
-
-
-def provision_tenant(
-    engine: Engine, settings: Settings, slug: str, name: str, country: str, owner_email: str
-) -> ProvisionedTenant:
-    with no_tenant_transaction(engine) as conn:
-        tenant_id = conn.execute(
-            text("SELECT create_tenant(:s, :n, :c)"), {"s": slug, "n": name, "c": country}
-        ).scalar_one()
-    with tenant_transaction(engine, tenant_id) as conn:
-        token, _ = service.create_invite(conn, tenant_id, owner_email, Role.OWNER, None)
-        service.audit(conn, tenant_id, "tenant_created", details={"slug": slug.lower()})
-    url = f"{settings.public_url(slug.lower())}/accept-invite#token={token}"
-    return ProvisionedTenant(tenant_id, slug.lower(), token, url)
 
 
 def _b64(n: int) -> str:
@@ -69,33 +50,39 @@ def generate_secrets() -> str:
             f"PARTTRAIL_DATA_KEY={_b64(32)}",
             f"PARTTRAIL_KEM_SEED={_b64(64)}",
             f"PARTTRAIL_AUDIT_SIGNING_SEED={_b64(32)}",
+            "# Company database passwords are derived from this; changing it means resetting",
+            "# every company login (python -m app.cli reset-logins).",
+            f"PARTTRAIL_DB_LOGIN_KEY={_b64(32)}",
         ]
     )
 
 
-def tenant_ids(engine: Engine, slug: str | None) -> list[tuple[UUID, str]]:
-    with engine.begin() as conn:  # operator connection: lists every company
-        if slug:
-            rows = conn.execute(
-                text("SELECT id, slug FROM tenants WHERE slug = :s"), {"s": slug.lower()}
-            ).all()
-            if not rows:
-                raise SystemExit(f"No company with subdomain {slug!r}.")
-        else:
-            rows = conn.execute(
-                text("SELECT id, slug FROM tenants WHERE status = 'active' ORDER BY slug")
-            ).all()
-    return [(r.id, r.slug) for r in rows]
+@dataclass(frozen=True)
+class Target:
+    company: Company
+    engine: Engine
+
+
+def targets(directory: Directory, databases: CompanyDatabases, slug: str | None) -> list[Target]:
+    found = directory.companies(slug)
+    if slug and not found:
+        raise SystemExit(f"No company with subdomain {slug!r}.")
+    return [Target(c, databases.engine(c)) for c in found]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
-    create = sub.add_parser("create-tenant", help="create a company and invite its owner")
+    sub.add_parser("migrate", help="update the platform, the template and every company")
+    sub.add_parser("reset-logins", help="re-derive every company login after a key change")
+    create = sub.add_parser(
+        "create-company", help="create a company with its own database and invite its owner"
+    )
     create.add_argument("--slug", required=True, help="subdomain, e.g. acme-trucks")
     create.add_argument("--name", required=True)
     create.add_argument("--country", default="CA", choices=["CA", "US"])
     create.add_argument("--owner-email", required=True)
+    create.add_argument("--feature", action="append", default=[], help="switch a feature on")
     sub.add_parser("generate-secrets", help="print fresh production keys")
     sub.add_parser("audit-public-key", help="print the audit checkpoint public keys")
     rotate = sub.add_parser("rotate-key", help="give a company a new data key and re-seal")
@@ -126,27 +113,59 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Ed25519:     {base64.b64encode(verifier.ed25519_public).decode()}")
         return 0
 
-    engine = make_engine(settings)
+    platform = make_engine(settings)
+    databases = CompanyDatabases(settings, pool_size=1, max_overflow=0)
     try:
-        return _run(args, settings, engine)
+        return _run(args, settings, Directory(platform), databases)
     finally:
-        engine.dispose()
+        databases.dispose_all()
+        platform.dispose()
 
 
-def _run(args: argparse.Namespace, settings: Settings, engine: Engine) -> int:
-    if args.command == "create-tenant":
-        result = provision_tenant(
-            engine, settings, args.slug, args.name, args.country, args.owner_email
-        )
-        print(f"Created {args.name} at {settings.public_url(result.slug)}")
+def _run(
+    args: argparse.Namespace,
+    settings: Settings,
+    directory: Directory,
+    databases: CompanyDatabases,
+) -> int:
+    if args.command == "migrate":
+        migrated = provisioning.migrate_all(settings, directory.companies(include_suspended=True))
+        for slug in migrated.updated:
+            print(f"{slug}: up to date.")
+        if migrated.failed:
+            print(f"{migrated.failed}: FAILED. Later companies were not updated.")
+            return 1
+        return 0
+
+    if args.command == "reset-logins":
+        for company in directory.companies(include_suspended=True):
+            provisioning.reset_login(settings, company)
+            print(f"{company.slug}: login reset.")
+        return 0
+
+    if args.command == "create-company":
+        try:
+            result = provisioning.create_company(
+                settings,
+                args.slug,
+                args.name,
+                args.country,
+                args.owner_email,
+                frozenset(args.feature),
+            )
+        except provisioning.ProvisioningError as exc:
+            print(exc)
+            return 1
+        print(f"Created {args.name} at {settings.public_url(result.company.slug)}")
         print("Send this one-time link to the owner (valid 7 days):")
         print(result.invite_url)
         return 0
 
     if args.command == "rotate-key":
         cipher = build_cipher(settings)
-        for tenant_id, slug in tenant_ids(engine, args.slug):
-            with tenant_transaction(engine, tenant_id) as conn:
+        for t in targets(directory, databases, args.slug):
+            tenant_id, slug = t.company.id, t.company.slug
+            with tenant_transaction(t.engine, tenant_id) as conn:
                 version = cipher.rotate(DbKeyStore(conn), tenant_id)
                 changed = reseal_tenant(conn, cipher, tenant_id)
                 service.audit(conn, tenant_id, "data_key_rotated", details={"version": version})
@@ -155,27 +174,33 @@ def _run(args: argparse.Namespace, settings: Settings, engine: Engine) -> int:
 
     if args.command == "anchor-audit":
         signer = build_audit_signer(settings)
-        for tenant_id, slug in tenant_ids(engine, args.slug):
-            with tenant_transaction(engine, tenant_id) as conn:
+        for t in targets(directory, databases, args.slug):
+            tenant_id, slug = t.company.id, t.company.slug
+            with tenant_transaction(t.engine, tenant_id) as conn:
                 made = audit.anchor(conn, signer, tenant_id)
             print(f"{slug}: " + (f"signed up to entry {made.seq}." if made else "log is empty."))
         return 0
 
     if args.command == "sync-changes":
-        return _sync_changes(settings, engine, args.slug)
+        return _sync_changes(settings, targets(directory, databases, args.slug))
 
     if args.command == "purge-disconnected":
-        due = retention.due_for_purge(engine)
-        for tenant_id, slug in due:
-            with tenant_transaction(engine, tenant_id) as conn:
+        due = [
+            t
+            for t in targets(directory, databases, None)
+            if retention.due_for_purge(t.engine, t.company.id)
+        ]
+        for t in due:
+            with tenant_transaction(t.engine, t.company.id) as conn:
                 counts = retention.purge(conn)
                 service.audit(
                     conn,
-                    tenant_id,
+                    t.company.id,
                     "quickbooks_data_deleted",
                     details={"reason": "retention_period_ended", **counts},
                 )
-            print(f"{slug}: deleted {sum(counts.values())} rows copied from QuickBooks.")
+            directory.release_realm(t.company.id)
+            print(f"{t.company.slug}: deleted {sum(counts.values())} rows copied from QuickBooks.")
         if not due:
             print("Nothing to delete.")
         return 0
@@ -183,8 +208,9 @@ def _run(args: argparse.Namespace, settings: Settings, engine: Engine) -> int:
     # verify-audit
     verifier = build_audit_signer(settings).verifier
     failed = False
-    for tenant_id, slug in tenant_ids(engine, args.slug):
-        with tenant_transaction(engine, tenant_id) as conn:
+    for t in targets(directory, databases, args.slug):
+        tenant_id, slug = t.company.id, t.company.slug
+        with tenant_transaction(t.engine, tenant_id) as conn:
             report = audit.verify(conn, verifier, tenant_id)
         status = "OK" if report.ok else "PROBLEMS FOUND"
         print(
@@ -201,7 +227,7 @@ def make_http() -> httpx.Client:
     return httpx.Client(follow_redirects=False)
 
 
-def _sync_changes(settings: Settings, engine: Engine, slug: str | None) -> int:
+def _sync_changes(settings: Settings, companies: list[Target]) -> int:
     if not settings.qbo_configured:
         print("QuickBooks keys are not set; nothing to sync.")
         return 1
@@ -214,7 +240,10 @@ def _sync_changes(settings: Settings, engine: Engine, slug: str | None) -> int:
             settings.qbo_client_secret.get_secret_value(),
             settings.qbo_callback_url,
         )
-        for tenant_id, tenant_slug in connected_tenants(engine, slug):
+        for t in companies:
+            engine, tenant_id, tenant_slug = t.engine, t.company.id, t.company.slug
+            if not connected(engine, tenant_id):
+                continue
             try:
                 client = importer.open_client(engine, cipher, oauth, http, tenant_id)
                 result = sync.sync_changes(engine, tenant_id, client)
@@ -231,17 +260,13 @@ def _sync_changes(settings: Settings, engine: Engine, slug: str | None) -> int:
     return 1 if failed else 0
 
 
-def connected_tenants(engine: Engine, slug: str | None) -> list[tuple[UUID, str]]:
-    with engine.begin() as conn:  # operator connection: lists every company
-        rows = conn.execute(
-            text(
-                "SELECT t.id, t.slug FROM qbo_connections c JOIN tenants t ON t.id = c.tenant_id "
-                "WHERE c.status = 'connected' AND t.status = 'active' "
-                "AND (CAST(:s AS text) IS NULL OR t.slug = lower(:s)) ORDER BY t.slug"
-            ),
-            {"s": slug},
-        ).all()
-    return [(row.id, row.slug) for row in rows]
+def connected(engine: Engine, tenant_id: UUID) -> bool:
+    with tenant_transaction(engine, tenant_id) as conn:
+        return bool(
+            conn.execute(
+                text("SELECT EXISTS (SELECT 1 FROM qbo_connections WHERE status = 'connected')")
+            ).scalar_one()
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover

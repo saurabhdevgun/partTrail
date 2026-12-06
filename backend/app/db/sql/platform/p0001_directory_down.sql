@@ -1,0 +1,7 @@
+DROP TABLE IF EXISTS realm_index;
+DROP TABLE IF EXISTS companies;
+DO $$
+BEGIN
+    EXECUTE format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO PUBLIC', current_database());
+END
+$$;

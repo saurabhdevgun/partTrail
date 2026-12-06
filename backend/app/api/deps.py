@@ -12,15 +12,16 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, Response, status
 from pydantic import AfterValidator
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine
 
 from app.auth.permissions import Permission, can
 from app.auth.service import MfaState, SessionInfo, load_session
+from app.companies import Company, CompanyDatabases, Directory
 from app.core import tokens
 from app.core.config import Environment, Settings
 from app.core.keyring import TenantCipher
 from app.core.logs import user_var
-from app.db.session import no_tenant_transaction, tenant_transaction
+from app.db.session import tenant_transaction
 from app.security import RealmIndex
 from app.tenancy import UnknownHostError, parse_host
 
@@ -45,9 +46,14 @@ def get_settings(request: Request) -> Settings:
     return settings
 
 
-def get_engine(request: Request) -> Engine:
-    engine: Engine = request.app.state.engine
-    return engine
+def get_directory(request: Request) -> Directory:
+    directory: Directory = request.app.state.directory
+    return directory
+
+
+def get_databases(request: Request) -> CompanyDatabases:
+    databases: CompanyDatabases = request.app.state.databases
+    return databases
 
 
 def get_cipher(request: Request) -> TenantCipher:
@@ -56,7 +62,8 @@ def get_cipher(request: Request) -> TenantCipher:
 
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
-EngineDep = Annotated[Engine, Depends(get_engine)]
+DirectoryDep = Annotated[Directory, Depends(get_directory)]
+DatabasesDep = Annotated[CompanyDatabases, Depends(get_databases)]
 CipherDep = Annotated[TenantCipher, Depends(get_cipher)]
 
 
@@ -141,25 +148,31 @@ def clear_session_cookies(response: Response, settings: Settings) -> None:
 class Tenant:
     id: UUID
     slug: str
+    company: Company
 
 
-def get_tenant(request: Request, settings: SettingsDep, engine: EngineDep) -> Tenant:
+def get_tenant(request: Request, settings: SettingsDep, directory: DirectoryDep) -> Tenant:
     try:
         info = parse_host(request.headers.get("host", ""), settings.base_domain)
     except UnknownHostError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown host.") from exc
     if info.slug is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Open your company's own address.")
-    with no_tenant_transaction(engine) as conn:
-        tenant_id = conn.execute(
-            text("SELECT tenant_id_for_slug(:s)"), {"s": info.slug}
-        ).scalar_one()
-    if tenant_id is None:
+    company = directory.by_slug(info.slug)
+    if company is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "We couldn't find that company.")
-    return Tenant(id=tenant_id, slug=info.slug)
+    return Tenant(id=company.id, slug=company.slug, company=company)
 
 
 TenantDep = Annotated[Tenant, Depends(get_tenant)]
+
+
+def get_engine(tenant: TenantDep, databases: DatabasesDep) -> Engine:
+    """The company's own database, for the company named by the request's host."""
+    return databases.engine(tenant.company)
+
+
+EngineDep = Annotated[Engine, Depends(get_engine)]
 
 
 # ---------------------------------------------------------------------------------------------

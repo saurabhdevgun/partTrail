@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-import uuid
+from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
@@ -12,7 +12,6 @@ from sqlalchemy.exc import DBAPIError
 
 from app import audit
 from app.cli import main as cli_main
-from app.cli import provision_tenant
 from app.core.config import Settings
 from app.core.crypto import Sealer
 from app.core.pqc import AuditSigner
@@ -24,9 +23,11 @@ from .helpers import PASSWORD, Company, code, csrf, owner_with_2fa
 
 pytestmark = pytest.mark.db
 
+Extra = Callable[[str], tuple[Company, str]]
 
-def stored_totp(engine: Engine, company: Company) -> bytes:
-    with engine.connect() as conn:
+
+def stored_totp(company: Company) -> bytes:
+    with company.admin.connect() as conn:
         return bytes(
             conn.execute(
                 text("SELECT totp_secret_enc FROM users WHERE email = :e"),
@@ -52,14 +53,14 @@ def as_owner(engine: Engine, sql: str, **params: object) -> None:
         conn.execute(text("ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only"))
 
 
-def report_for(app: FastAPI, engine: Engine, company: Company) -> audit.AuditReport:
+def report_for(app: FastAPI, company: Company) -> audit.AuditReport:
     verifier = app.state.audit_signer.verifier
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return audit.verify(conn, verifier, company.tenant_id)
 
 
-def anchor_now(app: FastAPI, engine: Engine, company: Company) -> audit.Anchor | None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def anchor_now(app: FastAPI, company: Company) -> audit.Anchor | None:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return audit.anchor(conn, app.state.audit_signer, company.tenant_id)
 
 
@@ -70,10 +71,10 @@ def anchor_now(app: FastAPI, engine: Engine, company: Company) -> audit.Anchor |
 
 def test_2fa_secret_is_sealed_with_the_company_key(company: Company, engine: Engine) -> None:
     owner_with_2fa(company)
-    sealed = stored_totp(engine, company)
+    sealed = stored_totp(company)
     assert sealed[0] == 2  # company-key format
     assert int.from_bytes(sealed[1:5], "big") == 1  # key version 1
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         versions = (
             conn.execute(
                 text("SELECT version FROM tenant_keys WHERE tenant_id = :t"),
@@ -87,7 +88,7 @@ def test_2fa_secret_is_sealed_with_the_company_key(company: Company, engine: Eng
 
 def test_company_key_is_stored_wrapped(company: Company, engine: Engine) -> None:
     owner_with_2fa(company)
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         wrapped = bytes(
             conn.execute(
                 text("SELECT wrapped_key FROM tenant_keys WHERE tenant_id = :t"),
@@ -102,20 +103,20 @@ def test_day3_secret_moves_to_company_key_on_next_sign_in(
 ) -> None:
     owner = owner_with_2fa(company)
     owner.client.post("/api/auth/logout", headers=owner.headers)
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         user_id = conn.execute(
             text("SELECT id FROM users WHERE email = :e"), {"e": company.owner_email}
         ).scalar_one()
     legacy = Sealer(settings.data_key_bytes).seal(
         owner.secret.encode(), totp_context(company.tenant_id, str(user_id))
     )
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text("UPDATE users SET totp_secret_enc = :s WHERE id = :u"), {"s": legacy, "u": user_id}
         )
-    assert stored_totp(engine, company)[0] == 1
+    assert stored_totp(company)[0] == 1
     assert sign_in_with_code(company, owner.secret, 1) == 200
-    assert stored_totp(engine, company)[0] == 2
+    assert stored_totp(company)[0] == 2
 
 
 def test_key_rotation_reseals_and_sign_in_still_works(
@@ -125,7 +126,7 @@ def test_key_rotation_reseals_and_sign_in_still_works(
     owner.client.post("/api/auth/logout", headers=owner.headers)
     monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
     assert cli_main(["rotate-key", "--slug", company.slug]) == 0
-    sealed = stored_totp(engine, company)
+    sealed = stored_totp(company)
     assert int.from_bytes(sealed[1:5], "big") == 2
     assert sign_in_with_code(company, owner.secret, 1) == 200
 
@@ -135,14 +136,14 @@ def test_app_cannot_change_or_delete_company_keys(company: Company, engine: Engi
     for sql in ("UPDATE tenant_keys SET wrapped_key = '\\x00'", "DELETE FROM tenant_keys"):
         with (
             pytest.raises(DBAPIError, match="permission denied"),
-            tenant_transaction(engine, company.tenant_id) as conn,
+            tenant_transaction(company.engine, company.tenant_id) as conn,
         ):
             conn.execute(text(sql))
 
 
 def test_owner_cannot_change_company_keys_either(company: Company, engine: Engine) -> None:
     owner_with_2fa(company)
-    with pytest.raises(DBAPIError, match="append-only"), engine.begin() as conn:
+    with pytest.raises(DBAPIError, match="append-only"), company.admin.begin() as conn:
         conn.execute(text("DELETE FROM tenant_keys WHERE tenant_id = :t"), {"t": company.tenant_id})
 
 
@@ -155,7 +156,7 @@ def test_activity_produces_a_valid_numbered_chain(
     app: FastAPI, company: Company, engine: Engine
 ) -> None:
     owner_with_2fa(company)
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         seqs = (
             conn.execute(
                 text("SELECT seq FROM audit_log WHERE tenant_id = :t ORDER BY seq"),
@@ -165,7 +166,7 @@ def test_activity_produces_a_valid_numbered_chain(
             .all()
         )
     assert seqs == list(range(1, len(seqs) + 1))
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert report.ok, report.problems
     assert report.entries_checked == len(seqs) >= 4
 
@@ -173,27 +174,29 @@ def test_activity_produces_a_valid_numbered_chain(
 def test_edited_entry_is_detected(app: FastAPI, company: Company, engine: Engine) -> None:
     owner_with_2fa(company)
     as_owner(
-        engine,
+        company.admin,
         "UPDATE audit_log SET action = 'nothing_to_see' WHERE tenant_id = :t AND seq = 2",
         t=company.tenant_id,
     )
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert "Entry 2 was changed after it was written." in report.problems
 
 
 def test_deleted_entry_is_detected(app: FastAPI, company: Company, engine: Engine) -> None:
     owner_with_2fa(company)
-    as_owner(engine, "DELETE FROM audit_log WHERE tenant_id = :t AND seq = 2", t=company.tenant_id)
-    report = report_for(app, engine, company)
+    as_owner(
+        company.admin, "DELETE FROM audit_log WHERE tenant_id = :t AND seq = 2", t=company.tenant_id
+    )
+    report = report_for(app, company)
     assert not report.ok
     assert any("missing" in p for p in report.problems)
 
 
 def test_signed_checkpoint_verifies(app: FastAPI, company: Company, engine: Engine) -> None:
     owner_with_2fa(company)
-    made = anchor_now(app, engine, company)
+    made = anchor_now(app, company)
     assert made is not None
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert report.ok, report.problems
     assert report.checkpoints_checked == 1
 
@@ -202,11 +205,11 @@ def test_full_rewrite_is_caught_by_the_signed_checkpoint(
     app: FastAPI, company: Company, engine: Engine
 ) -> None:
     owner_with_2fa(company)
-    anchor_now(app, engine, company)
+    anchor_now(app, company)
     # A careful attacker edits entry 2 and recomputes every hash after it, so the chain
     # alone looks perfect. Only the signed checkpoint can catch this.
     as_owner(
-        engine,
+        company.admin,
         """
         DO $$
         DECLARE r record; prev bytea;
@@ -223,7 +226,7 @@ def test_full_rewrite_is_caught_by_the_signed_checkpoint(
         END $$
         """.replace(":'t'", f"'{company.tenant_id}'"),
     )
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert not any("was changed" in p for p in report.problems)  # the chain itself looks fine
     assert any("rewritten" in p for p in report.problems)
 
@@ -232,15 +235,15 @@ def test_cutting_entries_off_the_end_is_caught(
     app: FastAPI, company: Company, engine: Engine
 ) -> None:
     owner_with_2fa(company)
-    made = anchor_now(app, engine, company)
+    made = anchor_now(app, company)
     assert made is not None
     as_owner(
-        engine,
+        company.admin,
         "DELETE FROM audit_log WHERE tenant_id = :t AND seq = :s",
         t=company.tenant_id,
         s=made.seq,
     )
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert any("no longer exists" in p for p in report.problems)
 
 
@@ -249,9 +252,9 @@ def test_checkpoint_signed_by_another_key_is_refused(
 ) -> None:
     owner_with_2fa(company)
     forger = AuditSigner(bytes([9]) * 32)
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         audit.anchor(conn, forger, company.tenant_id)
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert any("unknown key" in p for p in report.problems)
 
 
@@ -259,10 +262,10 @@ def test_checkpoint_with_bad_signature_is_refused(
     app: FastAPI, company: Company, engine: Engine
 ) -> None:
     owner_with_2fa(company)
-    made = anchor_now(app, engine, company)
+    made = anchor_now(app, company)
     assert made is not None
     verifier = app.state.audit_signer.verifier
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(
             text(
                 "INSERT INTO audit_anchors (tenant_id, seq, hash, key_id, sig_ml_dsa, sig_ed25519)"
@@ -277,14 +280,14 @@ def test_checkpoint_with_bad_signature_is_refused(
                 "e": b"\x00" * 64,
             },
         )
-    report = report_for(app, engine, company)
+    report = report_for(app, company)
     assert any("invalid signature" in p for p in report.problems)
 
 
 def test_checkpoints_cannot_be_deleted(company: Company, engine: Engine, app: FastAPI) -> None:
     owner_with_2fa(company)
-    anchor_now(app, engine, company)
-    with pytest.raises(DBAPIError, match="append-only"), engine.begin() as conn:
+    anchor_now(app, company)
+    with pytest.raises(DBAPIError, match="append-only"), company.admin.begin() as conn:
         conn.execute(
             text("DELETE FROM audit_anchors WHERE tenant_id = :t"), {"t": company.tenant_id}
         )
@@ -293,7 +296,7 @@ def test_checkpoints_cannot_be_deleted(company: Company, engine: Engine, app: Fa
 def test_parallel_writers_never_clash(company: Company, engine: Engine) -> None:
     def write(n: int) -> None:
         for i in range(10):
-            with tenant_transaction(engine, company.tenant_id) as conn:
+            with tenant_transaction(company.engine, company.tenant_id) as conn:
                 conn.execute(
                     text("INSERT INTO audit_log (tenant_id, action) VALUES (:t, :a)"),
                     {"t": company.tenant_id, "a": f"worker{n}.{i}"},
@@ -304,7 +307,7 @@ def test_parallel_writers_never_clash(company: Company, engine: Engine) -> None:
         t.start()
     for t in threads:
         t.join()
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         seqs = (
             conn.execute(
                 text("SELECT seq FROM audit_log WHERE tenant_id = :t ORDER BY seq"),
@@ -316,13 +319,9 @@ def test_parallel_writers_never_clash(company: Company, engine: Engine) -> None:
     assert seqs == list(range(1, len(seqs) + 1))
 
 
-def test_each_company_has_its_own_chain(
-    engine: Engine, settings: Settings, company: Company
-) -> None:
-    other = provision_tenant(
-        engine, settings, f"chain-{uuid.uuid4().hex[:8]}", "Chain Co", "CA", "o@chain.example.com"
-    )
-    with engine.connect() as conn:
+def test_each_company_has_its_own_chain(company: Company, extra_companies: Extra) -> None:
+    other, _ = extra_companies("Chain Co")
+    with other.admin.connect() as conn:
         first = conn.execute(
             text("SELECT min(seq), max(seq) FROM audit_log WHERE tenant_id = :t"),
             {"t": other.tenant_id},
@@ -349,7 +348,7 @@ def test_cli_anchor_and_verify(
     assert f"{company.slug}: signed up to entry" in out
     assert f"{company.slug}: OK" in out
     as_owner(
-        engine,
+        company.admin,
         "UPDATE audit_log SET action = 'x' WHERE tenant_id = :t AND seq = 1",
         t=company.tenant_id,
     )

@@ -10,28 +10,32 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
+from app import provisioning
+from app.companies import Company, CompanyDatabases, Directory
+from app.core.config import Settings
 from app.db.session import no_tenant_transaction, tenant_transaction
 
-from .conftest import (
-    TENANT_TABLES,
-    SeededTenant,
-    alembic_config,
-    create_tenant,
-    seed_realm_hash,
-)
+from .conftest import TENANT_TABLES, SeededTenant, alembic_config, seed_realm_hash
 
 pytestmark = pytest.mark.db
 
 
-def test_database_is_at_latest_migration(engine: Engine) -> None:
-    head = ScriptDirectory.from_config(alembic_config()).get_current_head()
+def test_databases_are_at_latest_migration(engine: Engine, tenant_a: SeededTenant) -> None:
+    def head(section: str) -> str | None:
+        return ScriptDirectory.from_config(alembic_config("", section)).get_current_head()
+
+    with tenant_a.admin.connect() as conn:
+        company = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     with engine.connect() as conn:
-        current = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-    assert current == head
+        platform = conn.execute(
+            text("SELECT version_num FROM alembic_platform_version")
+        ).scalar_one()
+    assert company == head("alembic")
+    assert platform == head("platform")
 
 
-def test_every_table_with_tenant_id_has_row_level_security(engine: Engine) -> None:
-    with engine.connect() as conn:
+def test_every_table_with_tenant_id_has_row_level_security(tenant_a: SeededTenant) -> None:
+    with tenant_a.admin.connect() as conn:
         rows = conn.execute(
             text(
                 """
@@ -53,16 +57,24 @@ def test_every_table_with_tenant_id_has_row_level_security(engine: Engine) -> No
     assert missing == []
 
 
-def test_app_role_is_not_superuser_and_owns_nothing(engine: Engine) -> None:
-    with engine.connect() as conn:
-        is_super, bypass = conn.execute(
-            text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'parttrail_app'")
-        ).one()
+def test_app_roles_are_not_superusers_and_own_nothing(tenant_a: SeededTenant) -> None:
+    with tenant_a.admin.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole "
+                "FROM pg_roles WHERE rolname IN ('parttrail_app', 'parttrail_ai_reader', "
+                "'parttrail_platform') OR rolname LIKE 'ptc\\_%'"
+            )
+        ).all()
         owned = conn.execute(
-            text("SELECT count(*) FROM pg_tables WHERE tableowner = 'parttrail_app'")
+            text(
+                "SELECT count(*) FROM pg_tables WHERE tableowner IN "
+                "('parttrail_app', 'parttrail_ai_reader') OR tableowner LIKE 'ptc\\_%'"
+            )
         ).scalar_one()
-    assert not is_super
-    assert not bypass
+    assert len(rows) >= 4
+    assert [r.rolname for r in rows if r.rolsuper or r.rolbypassrls] == []
+    assert [r.rolname for r in rows if r.rolcreatedb or r.rolcreaterole] == []
     assert owned == 0
 
 
@@ -75,10 +87,8 @@ def test_app_role_is_not_superuser_and_owns_nothing(engine: Engine) -> None:
         ("K.04/Z", "K04Z"),
     ],
 )
-def test_part_numbers_are_normalised(
-    engine: Engine, tenant_a: SeededTenant, sku: str, expected: str
-) -> None:
-    with tenant_transaction(engine, tenant_a.id) as conn:
+def test_part_numbers_are_normalised(tenant_a: SeededTenant, sku: str, expected: str) -> None:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         norm = conn.execute(
             text(
                 "INSERT INTO items (tenant_id, name, sku) VALUES (:t, 'Norm test', :s) "
@@ -90,8 +100,8 @@ def test_part_numbers_are_normalised(
     assert norm == expected
 
 
-def test_item_name_is_used_when_there_is_no_sku(engine: Engine, tenant_a: SeededTenant) -> None:
-    with tenant_transaction(engine, tenant_a.id) as conn:
+def test_item_name_is_used_when_there_is_no_sku(tenant_a: SeededTenant) -> None:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         part, norm = conn.execute(
             text(
                 "INSERT INTO items (tenant_id, name, sku) VALUES (:t, 'Air dryer AD-9', '  ') "
@@ -103,8 +113,8 @@ def test_item_name_is_used_when_there_is_no_sku(engine: Engine, tenant_a: Seeded
     assert (part, norm) == ("Air dryer AD-9", "AIRDRYERAD9")
 
 
-def test_fuzzy_part_search_finds_near_matches(engine: Engine, tenant_a: SeededTenant) -> None:
-    with tenant_transaction(engine, tenant_a.id) as conn:
+def test_fuzzy_part_search_finds_near_matches(tenant_a: SeededTenant) -> None:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         conn.execute(
             text(
                 "INSERT INTO items (tenant_id, name, sku) VALUES (:t, 'Brake chamber', 'BC-3030')"
@@ -126,10 +136,8 @@ def test_fuzzy_part_search_finds_near_matches(engine: Engine, tenant_a: SeededTe
     assert hits[0] == "BC-3030"
 
 
-def test_last_customer_price_is_the_most_recent_sale(
-    engine: Engine, tenant_a: SeededTenant
-) -> None:
-    with tenant_transaction(engine, tenant_a.id) as conn:
+def test_last_customer_price_is_the_most_recent_sale(tenant_a: SeededTenant) -> None:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         doc = conn.execute(
             text(
                 "INSERT INTO sales_documents (tenant_id, doc_type, customer_id, txn_date, "
@@ -163,8 +171,8 @@ def test_last_customer_price_is_the_most_recent_sale(
     assert history == 2
 
 
-def test_credit_memos_are_not_price_history(engine: Engine, tenant_a: SeededTenant) -> None:
-    with tenant_transaction(engine, tenant_a.id) as conn:
+def test_credit_memos_are_not_price_history(tenant_a: SeededTenant) -> None:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         doc = conn.execute(
             text(
                 "INSERT INTO sales_documents (tenant_id, doc_type, customer_id, txn_date) "
@@ -190,11 +198,9 @@ def test_credit_memos_are_not_price_history(engine: Engine, tenant_a: SeededTena
     assert prices == []
 
 
-def test_same_quickbooks_id_allowed_across_document_types(
-    engine: Engine, tenant_a: SeededTenant
-) -> None:
+def test_same_quickbooks_id_allowed_across_document_types(tenant_a: SeededTenant) -> None:
     # QuickBooks numbers invoices and sales receipts separately, so both can be Id 7.
-    with tenant_transaction(engine, tenant_a.id) as conn:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         for doc_type in ("invoice", "sales_receipt"):
             conn.execute(
                 text(
@@ -214,10 +220,10 @@ def test_same_quickbooks_id_allowed_across_document_types(
         conn.rollback()
 
 
-def test_payment_direction_must_match_party(engine: Engine, tenant_a: SeededTenant) -> None:
+def test_payment_direction_must_match_party(tenant_a: SeededTenant) -> None:
     with (
         pytest.raises(DBAPIError, match="check constraint"),
-        tenant_transaction(engine, tenant_a.id) as conn,
+        tenant_transaction(tenant_a.engine, tenant_a.id) as conn,
     ):
         conn.execute(
             text(
@@ -228,14 +234,14 @@ def test_payment_direction_must_match_party(engine: Engine, tenant_a: SeededTena
         )
 
 
-def test_updated_at_changes_on_update(engine: Engine, tenant_a: SeededTenant) -> None:
-    with tenant_transaction(engine, tenant_a.id) as conn:
+def test_updated_at_changes_on_update(tenant_a: SeededTenant) -> None:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         before = conn.execute(
             text("SELECT updated_at FROM customers WHERE id = :c"), {"c": tenant_a.customer_id}
         ).scalar_one()
         conn.execute(text("SELECT pg_sleep(0.01)"))
         # now() is fixed per transaction, so update in a new transaction below.
-    with tenant_transaction(engine, tenant_a.id) as conn:
+    with tenant_transaction(tenant_a.engine, tenant_a.id) as conn:
         after = conn.execute(
             text("UPDATE customers SET phone = '555-0100' WHERE id = :c RETURNING updated_at"),
             {"c": tenant_a.customer_id},
@@ -243,86 +249,148 @@ def test_updated_at_changes_on_update(engine: Engine, tenant_a: SeededTenant) ->
     assert after > before
 
 
-class TestTenantSignupRules:
-    def test_slug_is_lowercased_and_currency_follows_country(self, engine: Engine) -> None:
-        slug = f"Maple-{uuid.uuid4().hex[:6]}"
-        with no_tenant_transaction(engine) as conn:
-            tid = conn.execute(
-                text("SELECT create_tenant(:s, ' Maple Parts ', 'CA')"), {"s": slug}
-            ).scalar_one()
-        with tenant_transaction(engine, tid) as conn:
-            row = conn.execute(text("SELECT slug, name, home_currency FROM tenants")).one()
-        assert row == (slug.lower(), "Maple Parts", "CAD")
-
-    def test_us_tenant_uses_usd(self, engine: Engine) -> None:
-        with no_tenant_transaction(engine) as conn:
-            tid = conn.execute(
-                text("SELECT create_tenant(:s, 'Lone Star', 'us')"),
-                {"s": f"lonestar-{uuid.uuid4().hex[:6]}"},
-            ).scalar_one()
-        with tenant_transaction(engine, tid) as conn:
-            assert conn.execute(text("SELECT home_currency FROM tenants")).scalar_one() == "USD"
-
-    @pytest.mark.parametrize("slug", ["admin", "www", "API"])
-    def test_reserved_slugs_are_refused(self, engine: Engine, slug: str) -> None:
-        with pytest.raises(DBAPIError, match="reserved"), no_tenant_transaction(engine) as conn:
-            conn.execute(text("SELECT create_tenant(:s, 'x')"), {"s": slug})
-
-    @pytest.mark.parametrize("slug", ["a", "-acme", "acme-", "acme_trucks", "acme trucks", "a.b"])
-    def test_invalid_slugs_are_refused(self, engine: Engine, slug: str) -> None:
-        with (
-            pytest.raises(DBAPIError, match="check constraint"),
-            no_tenant_transaction(engine) as conn,
-        ):
-            conn.execute(text("SELECT create_tenant(:s, 'x')"), {"s": slug})
-
-    def test_duplicate_slug_is_refused(self, engine: Engine, tenant_a: SeededTenant) -> None:
-        with (
-            pytest.raises(DBAPIError, match="duplicate key"),
-            no_tenant_transaction(engine) as conn,
-        ):
-            conn.execute(text("SELECT create_tenant(:s, 'Copy')"), {"s": tenant_a.slug})
-
-
-class TestPreLoginLookups:
-    def test_slug_lookup_is_case_insensitive(self, engine: Engine, tenant_a: SeededTenant) -> None:
-        with no_tenant_transaction(engine) as conn:
-            found = conn.execute(
-                text("SELECT tenant_id_for_slug(:s)"), {"s": tenant_a.slug.upper()}
-            ).scalar_one()
-        assert found == tenant_a.id
-
-    def test_unknown_slug_returns_nothing(self, engine: Engine) -> None:
-        with no_tenant_transaction(engine) as conn:
-            assert (
-                conn.execute(text("SELECT tenant_id_for_slug('no-such-tenant')")).scalar_one()
-                is None
-            )
-
-    def test_suspended_tenant_cannot_be_found(self, engine: Engine) -> None:
-        tid, slug = create_tenant(engine, "Gone Away")
-        with engine.begin() as conn:  # owner connection: suspending is an admin action
-            conn.execute(text("UPDATE tenants SET status = 'suspended' WHERE id = :t"), {"t": tid})
-        with no_tenant_transaction(engine) as conn:
-            assert (
-                conn.execute(text("SELECT tenant_id_for_slug(:s)"), {"s": slug}).scalar_one()
-                is None
-            )
-
-    def test_realm_lookup_finds_the_connected_tenant(
-        self, engine: Engine, tenant_a: SeededTenant
+class TestCreatingCompanies:
+    def test_slug_is_lowercased_and_currency_follows_country(
+        self, engine: Engine, settings: Settings, databases: CompanyDatabases
     ) -> None:
-        with no_tenant_transaction(engine) as conn:
-            found = conn.execute(
-                text("SELECT tenant_id_for_realm(:r)"), {"r": seed_realm_hash(tenant_a.slug)}
+        slug = f"Maple-{uuid.uuid4().hex[:6]}"
+        made = provisioning.create_company(settings, slug, " Maple Parts ", "US", "o@maple.test")
+        try:
+            assert made.company.slug == slug.lower()
+            assert made.company.name == "Maple Parts"
+            with tenant_transaction(databases.engine(made.company), made.company.id) as conn:
+                row = conn.execute(text("SELECT slug, name, home_currency FROM tenants")).one()
+            assert row == (slug.lower(), "Maple Parts", "USD")
+        finally:
+            _remove(settings, databases, engine, made.company)
+
+    @pytest.mark.parametrize(
+        "slug", ["admin", "www", "API", "a", "-acme", "acme-", "acme_trucks", "acme trucks", "a.b"]
+    )
+    def test_bad_slugs_are_refused(self, settings: Settings, slug: str) -> None:
+        with pytest.raises(provisioning.ProvisioningError, match="can't be used"):
+            provisioning.create_company(settings, slug, "x", "CA", "o@x.test")
+
+    def test_duplicate_slug_is_refused(self, settings: Settings, tenant_a: SeededTenant) -> None:
+        with pytest.raises(provisioning.ProvisioningError, match="already in use"):
+            provisioning.create_company(settings, tenant_a.slug.upper(), "Copy", "CA", "o@x.test")
+
+    def test_reserved_slugs_are_refused_inside_the_database_too(
+        self, tenant_a: SeededTenant
+    ) -> None:
+        with (
+            pytest.raises(DBAPIError, match="reserved"),
+            no_tenant_transaction(tenant_a.engine) as conn,
+        ):
+            conn.execute(text("SELECT create_tenant('admin', 'x')"))
+
+    def test_a_failed_set_up_leaves_nothing_behind(
+        self, engine: Engine, settings: Settings, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        made: list[str] = []
+        create = provisioning._create_database
+
+        def record(settings: Settings, db_name: str) -> None:
+            made.append(db_name)
+            create(settings, db_name)
+
+        def broken(*_: object) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(provisioning, "_create_database", record)
+        monkeypatch.setattr(provisioning, "_set_up_company", broken)
+        slug = f"broken-{uuid.uuid4().hex[:6]}"
+        with pytest.raises(RuntimeError):
+            provisioning.create_company(settings, slug, "Broken", "CA", "o@x.test")
+        assert len(made) == 1
+        assert not provisioning.database_exists(settings, made[0])
+        with engine.connect() as conn:
+            count = conn.execute(
+                text("SELECT count(*) FROM companies WHERE slug = :s"), {"s": slug}
             ).scalar_one()
-        assert found == tenant_a.id
+            login = conn.execute(
+                text("SELECT count(*) FROM pg_roles WHERE rolname = :n"), {"n": made[0]}
+            ).scalar_one()
+        assert (count, login) == (0, 0)
 
 
-def test_ai_views_apply_row_security_and_are_all_listed(engine: Engine) -> None:
+def _remove(
+    settings: Settings, databases: CompanyDatabases, platform: Engine, company: Company
+) -> None:
+    databases.forget(company)
+    with platform.begin() as conn:
+        conn.execute(text("DELETE FROM companies WHERE id = :i"), {"i": company.id})
+    provisioning.drop_database(settings, company.db_name)
+
+
+class TestDirectory:
+    def test_slug_lookup_is_case_insensitive(
+        self, directory: Directory, tenant_a: SeededTenant
+    ) -> None:
+        found = directory.by_slug(tenant_a.slug.upper())
+        assert found is not None and found.id == tenant_a.id
+        assert found.db_name.startswith("ptc_")
+
+    def test_unknown_slug_returns_nothing(self, directory: Directory) -> None:
+        assert directory.by_slug("no-such-company") is None
+
+    def test_suspended_company_cannot_be_found(
+        self, engine: Engine, directory: Directory, tenant_b: SeededTenant
+    ) -> None:
+        with engine.begin() as conn:  # admin: suspending is an operator action
+            conn.execute(
+                text("UPDATE companies SET status = 'suspended' WHERE id = :i"), {"i": tenant_b.id}
+            )
+        try:
+            assert directory.by_slug(tenant_b.slug) is None
+            assert tenant_b.slug not in [c.slug for c in directory.companies()]
+            assert tenant_b.slug in [c.slug for c in directory.companies(include_suspended=True)]
+            assert directory.get(tenant_b.id) is not None
+        finally:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE companies SET status = 'active' WHERE id = :i"), {"i": tenant_b.id}
+                )
+
+    def test_a_quickbooks_company_links_to_one_company_only(
+        self, directory: Directory, tenant_a: SeededTenant, tenant_b: SeededTenant
+    ) -> None:
+        realm = seed_realm_hash(f"directory-{uuid.uuid4().hex}")
+        assert directory.company_for_realm(realm) is None
+        assert directory.claim_realm(tenant_a.id, realm) is True
+        assert directory.claim_realm(tenant_a.id, realm) is True  # again: still ours
+        assert directory.claim_realm(tenant_b.id, realm) is False
+        found = directory.company_for_realm(realm)
+        assert found is not None and found.id == tenant_a.id
+        directory.release_realm(tenant_a.id)
+        assert directory.company_for_realm(realm) is None
+
+    def test_lookups_are_cached_briefly(self, engine: Engine, tenant_a: SeededTenant) -> None:
+        now = [0.0]
+        cached = Directory(engine, ttl=30, clock=lambda: now[0])
+        first = cached.by_slug(tenant_a.slug)
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE companies SET name = 'Renamed' WHERE id = :i"), {"i": tenant_a.id}
+            )
+        try:
+            assert cached.by_slug(tenant_a.slug) == first
+            now[0] = 31.0
+            renamed = cached.by_slug(tenant_a.slug)
+            assert renamed is not None and renamed.name == "Renamed"
+            cached.forget()
+        finally:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE companies SET name = 'Acme Trucks' WHERE id = :i"),
+                    {"i": tenant_a.id},
+                )
+
+
+def test_ai_views_apply_row_security_and_are_all_listed(tenant_a: SeededTenant) -> None:
     from app.ai.datasets import ALL_VIEWS
 
-    with engine.connect() as conn:
+    with tenant_a.admin.connect() as conn:
         rows = conn.execute(
             text(
                 "SELECT c.relname, coalesce('security_invoker=true' = ANY (c.reloptions), false) "

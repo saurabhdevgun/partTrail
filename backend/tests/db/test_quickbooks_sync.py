@@ -53,28 +53,29 @@ def owner(app: FastAPI, company: Company, intuit: FakeIntuit) -> SignedIn:
     return signed_in
 
 
-def sync_now(app: FastAPI, engine: Engine, company: Company, intuit: FakeIntuit) -> sync.SyncResult:
+def sync_now(app: FastAPI, company: Company, intuit: FakeIntuit) -> sync.SyncResult:
     client = importer.open_client(
-        engine, app.state.cipher, oauth_for(app, intuit), intuit.client(), company.tenant_id
+        company.engine, app.state.cipher, oauth_for(app, intuit), intuit.client(), company.tenant_id
     )
-    return sync.sync_changes(engine, company.tenant_id, client)
+    return sync.sync_changes(company.engine, company.tenant_id, client)
 
 
-def scalar(engine: Engine, company: Company, sql: str) -> Any:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def scalar(company: Company, sql: str) -> Any:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return conn.execute(text(sql)).scalar()
 
 
-def watermark(engine: Engine, company: Company) -> datetime:
+def watermark(company: Company) -> datetime:
     value = scalar(
-        engine, company, "SELECT last_change_sync_at FROM sync_state WHERE entity = 'changes'"
+        company,
+        "SELECT last_change_sync_at FROM sync_state WHERE entity = 'changes'",
     )
     assert isinstance(value, datetime)
     return value
 
 
-def set_watermark(engine: Engine, company: Company, moment: datetime) -> None:
-    importer.set_watermark(engine, company.tenant_id, moment)
+def set_watermark(company: Company, moment: datetime) -> None:
+    importer.set_watermark(company.engine, company.tenant_id, moment)
 
 
 def signed(body: bytes) -> dict[str, str]:
@@ -103,7 +104,7 @@ def test_the_import_sets_the_starting_point(
 def test_changes_are_applied(
     app: FastAPI, owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    before = watermark(engine, company)
+    before = watermark(company)
     realm = intuit.realm
     intuit.change(realm, "Customer", {"Id": "61", "DisplayName": "Northline Transport"})
     intuit.change(
@@ -132,7 +133,7 @@ def test_changes_are_applied(
     intuit.delete(realm, "Invoice", "190")
     intuit.delete(realm, "Customer", "58")  # merged away in QuickBooks
 
-    result = sync_now(app, engine, company, intuit)
+    result = sync_now(app, company, intuit)
 
     assert result.mode == "changes"
     assert result.rounds == 1
@@ -144,26 +145,25 @@ def test_changes_are_applied(
     # The new invoice links to the customer created in the same sync.
     assert (
         scalar(
-            engine,
             company,
             "SELECT c.display_name FROM sales_documents d JOIN customers c ON c.id = d.customer_id "
             "WHERE d.doc_number = 'INV-2050'",
         )
         == "Northline Transport"
     )
-    assert scalar(engine, company, "SELECT unit_price FROM items WHERE qbo_id = '11'") == 105
-    assert scalar(engine, company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '190'") == 0
+    assert scalar(company, "SELECT unit_price FROM items WHERE qbo_id = '11'") == 105
+    assert scalar(company, "SELECT count(*) FROM sales_documents WHERE qbo_id = '190'") == 0
     # Kept (old invoices point at it) but inactive.
-    assert scalar(engine, company, "SELECT active FROM customers WHERE qbo_id = '58'") is False
+    assert scalar(company, "SELECT active FROM customers WHERE qbo_id = '58'") is False
     # Asked QuickBooks with a few minutes' overlap, then moved the watermark forward.
     assert intuit.cdc_since[-1] <= before - sync.OVERLAP + timedelta(seconds=1)
-    assert watermark(engine, company) > before
+    assert watermark(company) > before
 
 
 def test_nothing_changed(
     app: FastAPI, owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    result = sync_now(app, engine, company, intuit)
+    result = sync_now(app, company, intuit)
     assert result.mode == "changes"
     assert result.results == []
     assert len(intuit.cdc_since) == 1  # one QuickBooks call
@@ -174,7 +174,7 @@ def test_before_any_import_there_is_nothing_to_sync(
 ) -> None:
     owner = owner_with_2fa(company)
     assert outcome(connect(app, owner, intuit)) == {"connected": "1"}
-    result = sync_now(app, engine, company, intuit)
+    result = sync_now(app, company, intuit)
     assert result.mode == "not_imported"
     assert intuit.cdc_since == []
 
@@ -182,12 +182,12 @@ def test_before_any_import_there_is_nothing_to_sync(
 def test_too_old_for_quickbooks_change_history_runs_a_full_import(
     app: FastAPI, owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    set_watermark(engine, company, datetime.now(UTC) - timedelta(days=31))
-    result = sync_now(app, engine, company, intuit)
+    set_watermark(company, datetime.now(UTC) - timedelta(days=31))
+    result = sync_now(app, company, intuit)
     assert result.mode == "full"
     assert intuit.cdc_since == []
     assert len(result.results) == len(importer.EVERYTHING)
-    assert datetime.now(UTC) - watermark(engine, company) < timedelta(minutes=1)
+    assert datetime.now(UTC) - watermark(company) < timedelta(minutes=1)
 
 
 def test_too_many_changes_runs_a_full_import(
@@ -201,9 +201,9 @@ def test_too_many_changes_runs_a_full_import(
     monkeypatch.setattr(sync, "CDC_LIMIT", 2)
     intuit.change(intuit.realm, "Customer", {"Id": "61", "DisplayName": "A"})
     intuit.change(intuit.realm, "Customer", {"Id": "62", "DisplayName": "B"})
-    result = sync_now(app, engine, company, intuit)
+    result = sync_now(app, company, intuit)
     assert result.mode == "full"
-    assert scalar(engine, company, "SELECT count(*) FROM customers") == 4
+    assert scalar(company, "SELECT count(*) FROM customers") == 4
 
 
 @pytest.mark.parametrize(("pokes", "rounds"), [(1, 2), (10, sync.MAX_ROUNDS)])
@@ -223,11 +223,11 @@ def test_a_change_reported_mid_run_gets_another_round(
     def apply_and_get_poked(*args: Any) -> list[importer.EntityResult]:
         calls.append(1)
         if len(calls) <= pokes:
-            sync.request_sync(engine, company.tenant_id)  # a webhook arrives meanwhile
+            sync.request_sync(company.engine, company.tenant_id)  # a webhook arrives meanwhile
         return real_apply(*args)
 
     monkeypatch.setattr(importer, "apply_changes", apply_and_get_poked)
-    assert sync_now(app, engine, company, intuit).rounds == rounds
+    assert sync_now(app, company, intuit).rounds == rounds
 
 
 def test_a_quickbooks_error_is_shown_and_cleared(
@@ -235,29 +235,32 @@ def test_a_quickbooks_error_is_shown_and_cleared(
 ) -> None:
     intuit.api_script = [fault(400, "ValidationFault", "Try later", "2000")]
     with pytest.raises(QboApiError):
-        sync_now(app, engine, company, intuit)
+        sync_now(app, company, intuit)
     status = owner.client.get(f"{BASE}/import").json()
     assert status["sync_error"] == "QuickBooks error 400: Try later"
 
-    sync_now(app, engine, company, intuit)
+    sync_now(app, company, intuit)
     assert owner.client.get(f"{BASE}/import").json()["sync_error"] is None
 
 
 def test_a_sync_waits_for_an_import(
     app: FastAPI, owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    with importer.import_lock(engine, company.tenant_id), pytest.raises(importer.ImportBusy):
-        sync_now(app, engine, company, intuit)
+    with (
+        importer.import_lock(company.engine, company.tenant_id),
+        pytest.raises(importer.ImportBusy),
+    ):
+        sync_now(app, company, intuit)
 
 
 def test_background_sync_never_raises(
     app: FastAPI, owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
     oauth = oauth_for(app, intuit)
-    with importer.import_lock(engine, company.tenant_id):
-        run_sync(engine, company.tenant_id, app.state.cipher, oauth, intuit.client())
+    with importer.import_lock(company.engine, company.tenant_id):
+        run_sync(company.engine, company.tenant_id, app.state.cipher, oauth, intuit.client())
     owner.client.post(f"{BASE}/disconnect", headers=owner.headers)
-    run_sync(engine, company.tenant_id, app.state.cipher, oauth, intuit.client())
+    run_sync(company.engine, company.tenant_id, app.state.cipher, oauth, intuit.client())
     assert intuit.cdc_since == []
 
 
@@ -290,7 +293,7 @@ def test_webhook_triggers_a_sync(
 
     assert r.status_code == 200, r.text
     assert r.json() == {"companies": 1}
-    assert scalar(engine, company, "SELECT count(*) FROM customers WHERE qbo_id = '61'") == 1
+    assert scalar(company, "SELECT count(*) FROM customers WHERE qbo_id = '61'") == 1
 
 
 @pytest.mark.usefixtures("webhooks_on")
@@ -345,7 +348,7 @@ def test_job_syncs_connected_companies(
     intuit.change(intuit.realm, "Vendor", {"Id": "6", "DisplayName": "Northern Axle Co."})
     assert cli.main(["sync-changes", "--slug", company.slug]) == 0
     assert f"{company.slug}: changes, 1 records." in capsys.readouterr().out
-    assert scalar(engine, company, "SELECT count(*) FROM vendors") == 2
+    assert scalar(company, "SELECT count(*) FROM vendors") == 2
 
 
 @pytest.mark.usefixtures("cli_env")
@@ -356,7 +359,7 @@ def test_job_reports_failures_and_busy_companies(
     intuit: FakeIntuit,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with importer.import_lock(engine, company.tenant_id):
+    with importer.import_lock(company.engine, company.tenant_id):
         assert cli.main(["sync-changes", "--slug", company.slug]) == 0
     assert "skipped" in capsys.readouterr().out
 
@@ -374,14 +377,7 @@ def test_job_needs_quickbooks_keys(
     assert "keys are not set" in capsys.readouterr().out
 
 
-def test_job_lists_only_connected_companies(
-    owner: SignedIn, company: Company, engine: Engine
-) -> None:
-    assert (company.tenant_id, company.slug) in cli.connected_tenants(engine, company.slug.upper())
+def test_job_checks_each_company_is_connected(owner: SignedIn, company: Company) -> None:
+    assert cli.connected(company.engine, company.tenant_id) is True
     owner.client.post(f"{BASE}/disconnect", headers=owner.headers)
-    assert cli.connected_tenants(engine, company.slug) == []
-
-
-def test_job_http_client_does_not_follow_redirects() -> None:
-    with cli.make_http() as http:
-        assert http.follow_redirects is False
+    assert cli.connected(company.engine, company.tenant_id) is False

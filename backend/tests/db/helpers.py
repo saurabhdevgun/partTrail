@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, create_engine, pool, text
 
-from app.cli import provision_tenant
+from app import provisioning
+from app.companies import Company as CompanyRecord
+from app.companies import CompanyDatabases, Directory, admin_url
 from app.core import totp
 from app.core.config import Settings
 from app.main import create_app
 
 DB_URL = os.environ.get("PARTTRAIL_DATABASE_URL", "")
+# Every test company's database is copied from this one (see conftest.engine).
+TEMPLATE = "parttrail_test_template"
 
 PASSWORD = "brake chambers on aisle 4"
 SESSION_COOKIE = "__Host-pt_session"
@@ -29,16 +33,19 @@ def settings() -> Settings:
     return Settings(
         environment="test",
         database_url=DB_URL,
+        company_template_db=TEMPLATE,
         qbo_client_id="test-client",
         qbo_client_secret="test-secret",
     )
 
 
 @pytest.fixture(scope="session")
-def app(engine: Engine, settings: Settings) -> FastAPI:
+def app(
+    engine: Engine, settings: Settings, databases: CompanyDatabases, directory: Directory
+) -> FastAPI:
     application = create_app(settings)
-    application.state.engine.dispose()
-    application.state.engine = engine
+    application.state.databases = databases
+    application.state.directory = directory
     return application
 
 
@@ -65,22 +72,72 @@ class Company:
     tenant_id: uuid.UUID
     client: TestClient
     owner_email: str
+    record: CompanyRecord
+    engine: Engine  # the company's own login on its own database, as the app uses it
+    admin: Engine  # the admin login on the same database, for checks the app can't make
+
+
+def make_company(
+    app: FastAPI, settings: Settings, databases: CompanyDatabases, name: str = "Test Co"
+) -> tuple[Company, str]:
+    """A new company with its own database, and its owner's one-time invite token."""
+    slug = f"co-{uuid.uuid4().hex[:10]}"
+    owner = f"owner@{slug}.example.com"
+    made = provisioning.create_company(settings, slug, name, "CA", owner)
+    admin = create_engine(admin_url(settings, made.company.db_name), poolclass=pool.NullPool)
+    found = Company(
+        slug,
+        made.company.id,
+        client_for(app, slug),
+        owner,
+        made.company,
+        databases.engine(made.company),
+        admin,
+    )
+    return found, made.invite_token
+
+
+def drop_company(
+    settings: Settings, databases: CompanyDatabases, platform: Engine, found: Company
+) -> None:
+    found.client.close()
+    databases.forget(found.record)
+    with platform.begin() as conn:
+        conn.execute(text("DELETE FROM companies WHERE id = :i"), {"i": found.tenant_id})
+    provisioning.drop_database(settings, found.record.db_name)
 
 
 @pytest.fixture
-def company(app: FastAPI, engine: Engine, settings: Settings) -> Iterator[Company]:
-    slug = f"co-{uuid.uuid4().hex[:10]}"
-    owner = f"owner@{slug}.example.com"
-    made = provision_tenant(engine, settings, slug, "Test Co", "CA", owner)
-    client = client_for(app, slug)
+def extra_companies(
+    app: FastAPI, engine: Engine, settings: Settings, databases: CompanyDatabases
+) -> Iterator[Callable[[str], tuple[Company, str]]]:
+    """Make more companies in a test: returns (company, owner's invite token). Removed after."""
+    made: list[Company] = []
+
+    def make(name: str) -> tuple[Company, str]:
+        found, token = make_company(app, settings, databases, name)
+        made.append(found)
+        return found, token
+
+    yield make
+    for found in made:
+        drop_company(settings, databases, engine, found)
+
+
+@pytest.fixture
+def company(
+    app: FastAPI, engine: Engine, settings: Settings, databases: CompanyDatabases
+) -> Iterator[Company]:
+    made, token = make_company(app, settings, databases)
+    client = made.client
     r = client.post(
         "/api/auth/accept-invite",
-        json={"token": made.invite_token, "full_name": "Olive Owner", "password": PASSWORD},
+        json={"token": token, "full_name": "Olive Owner", "password": PASSWORD},
     )
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "ok", "must_set_up_2fa": True}
-    yield Company(slug, made.tenant_id, client, owner)
-    client.close()
+    yield made
+    drop_company(settings, databases, engine, made)
 
 
 @dataclass

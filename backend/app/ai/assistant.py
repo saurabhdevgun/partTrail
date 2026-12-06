@@ -242,6 +242,7 @@ class Assistant:
         if not table.rows:
             return Reply("data", NO_ROWS, sql, table)
         answer = self.gateway.complete(
+            self.engine,
             tenant_id,
             user_id,
             purpose="assistant.answer",
@@ -267,6 +268,7 @@ class Assistant:
         sql: str | None = None
         for attempt in (1, 2):
             raw = self.gateway.complete(
+                self.engine,
                 tenant_id,
                 user_id,
                 purpose="assistant.plan",

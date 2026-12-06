@@ -384,7 +384,7 @@ def test_company_time_zone(app: FastAPI, owner: SignedIn, company: Company, engi
     assert r.json()["timezone"] == "America/Vancouver"
     vancouver = datetime.now(ZoneInfo("America/Vancouver")).date()
     assert get(owner, "/api/money/today")["day"] == vancouver.isoformat()
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         details = conn.execute(
             text("SELECT details FROM audit_log WHERE action = 'company_updated'")
         ).scalar_one()

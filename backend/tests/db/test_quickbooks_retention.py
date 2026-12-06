@@ -36,8 +36,8 @@ def owner(app: FastAPI, company: Company, intuit: FakeIntuit) -> SignedIn:
     return signed_in
 
 
-def counts(engine: Engine, company: Company) -> dict[str, Any]:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def counts(company: Company) -> dict[str, Any]:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         return {
             t: conn.execute(text(f"SELECT count(*) FROM {t}")).scalar()  # noqa: S608
             for t in (*COPIED, "qbo_connections")
@@ -48,8 +48,8 @@ def disconnect(owner: SignedIn) -> None:
     assert owner.client.post(f"{BASE}/disconnect", headers=owner.headers).status_code == 204
 
 
-def age_disconnect(engine: Engine, company: Company, days: int) -> None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+def age_disconnect(company: Company, days: int) -> None:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(
             text("UPDATE qbo_connections SET disconnected_at = now() - make_interval(days => :d)"),
             {"d": days},
@@ -66,7 +66,7 @@ def test_disconnecting_keeps_the_data_for_30_days(
     deleted_after = datetime.fromisoformat(status["data_deleted_after"])
     expected = datetime.now(UTC) + timedelta(days=30)
     assert abs(deleted_after - expected) < timedelta(minutes=5)
-    assert counts(engine, company)["customers"] == 2  # still there
+    assert counts(company)["customers"] == 2  # still there
 
     disconnect(owner)  # disconnecting twice doesn't restart the clock
     assert owner.client.get(BASE).json()["data_deleted_after"] == status["data_deleted_after"]
@@ -83,10 +83,10 @@ def test_reconnecting_stops_the_clock(app: FastAPI, owner: SignedIn, intuit: Fak
 def test_losing_access_at_intuit_also_starts_the_clock(
     app: FastAPI, owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         conn.execute(text("UPDATE qbo_connections SET access_token_expires_at = now()"))
     intuit.refresh_tokens.clear()
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         assert (
             qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)
             is None
@@ -108,11 +108,11 @@ def test_owner_can_delete_the_data_now(owner: SignedIn, company: Company, engine
     assert r.json()["customers"] == 2
     assert r.json()["sales_lines"] > 0
 
-    assert set(counts(engine, company).values()) == {0}
+    assert set(counts(company).values()) == {0}
     status = owner.client.get(BASE).json()
     assert status["status"] == "disconnected"
     assert status["data_deleted_after"] is None
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         details = conn.execute(
             text("SELECT details FROM audit_log WHERE action = 'quickbooks_data_deleted'")
         ).scalar_one()
@@ -141,10 +141,10 @@ def test_deleting_waits_for_a_running_import(
     owner: SignedIn, company: Company, engine: Engine
 ) -> None:
     disconnect(owner)
-    with importer.import_lock(engine, company.tenant_id):
+    with importer.import_lock(company.engine, company.tenant_id):
         r = owner.client.post(DELETE, json={"confirm": company.slug}, headers=owner.headers)
     assert r.status_code == 409
-    assert counts(engine, company)["customers"] == 2
+    assert counts(company)["customers"] == 2
 
 
 # ---------------------------------------------------------------------------------------------
@@ -161,14 +161,14 @@ def test_daily_job_deletes_only_after_30_days(
 ) -> None:
     monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
     disconnect(owner)
-    age_disconnect(engine, company, 29)
-    assert company.slug not in [slug for _, slug in retention.due_for_purge(engine)]
+    age_disconnect(company, 29)
+    assert retention.due_for_purge(company.engine, company.tenant_id) is False
 
-    age_disconnect(engine, company, 31)
+    age_disconnect(company, 31)
     assert cli_main(["purge-disconnected"]) == 0
     assert f"{company.slug}: deleted" in capsys.readouterr().out
-    assert set(counts(engine, company).values()) == {0}
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    assert set(counts(company).values()) == {0}
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         details = conn.execute(
             text("SELECT details FROM audit_log WHERE action = 'quickbooks_data_deleted'")
         ).scalar_one()
@@ -181,8 +181,8 @@ def test_daily_job_deletes_only_after_30_days(
 def test_connected_companies_are_never_purged(
     owner: SignedIn, company: Company, engine: Engine
 ) -> None:
-    age_disconnect(engine, company, 90)  # a stray timestamp while still connected
-    assert company.slug not in [slug for _, slug in retention.due_for_purge(engine)]
+    age_disconnect(company, 90)  # a stray timestamp while still connected
+    assert retention.due_for_purge(company.engine, company.tenant_id) is False
 
 
 # ---------------------------------------------------------------------------------------------
@@ -200,7 +200,7 @@ def test_realm_id_is_resealed_on_key_rotation(
 ) -> None:
     monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
     assert cli_main(["rotate-key", "--slug", company.slug]) == 0
-    with tenant_transaction(engine, company.tenant_id) as conn:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
         sealed = bytes(conn.execute(text("SELECT realm_id_enc FROM qbo_connections")).scalar_one())
         assert int.from_bytes(sealed[1:5], "big") == 2
         access = qbo.access_token(conn, app.state.cipher, oauth_for(app, intuit), company.tenant_id)

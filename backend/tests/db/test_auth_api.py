@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import Engine, text
 
+from app import provisioning
 from app.cli import main as cli_main
-from app.cli import provision_tenant
+from app.companies import CompanyDatabases, Directory
 from app.core.config import Settings
 
-from .conftest import DB_URL
+from .conftest import DB_URL, SeededTenant
 from .helpers import (
     PASSWORD,
     SESSION_COOKIE,
+    TEMPLATE,
     Company,
     client_for,
     code,
@@ -27,6 +30,8 @@ from .helpers import (
 )
 
 pytestmark = pytest.mark.db
+
+Extra = Callable[[str], tuple[Company, str]]
 
 # ---------------------------------------------------------------------------------------------
 # Owner journey and 2FA
@@ -100,7 +105,7 @@ def test_session_token_changes_after_2fa(company: Company) -> None:
 
 def test_2fa_secret_is_stored_encrypted(company: Company, engine: Engine) -> None:
     owner = owner_with_2fa(company)
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         stored = conn.execute(
             text("SELECT totp_secret_enc FROM users WHERE email = :e"),
             {"e": company.owner_email},
@@ -139,7 +144,7 @@ def test_failed_logins_are_audited(company: Company, engine: Engine) -> None:
     company.client.post(
         "/api/auth/login", json={"email": company.owner_email, "password": "wrong!"}
     )
-    with engine.connect() as conn:
+    with company.admin.connect() as conn:
         actions = (
             conn.execute(
                 text("SELECT action FROM audit_log WHERE tenant_id = :t ORDER BY id"),
@@ -177,7 +182,7 @@ def test_changing_requests_need_the_csrf_token(company: Company) -> None:
 
 def test_idle_sessions_expire(company: Company, engine: Engine) -> None:
     owner = owner_with_2fa(company)
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text(
                 "UPDATE sessions SET last_seen_at = now() - interval '2 hours' WHERE tenant_id = :t"
@@ -197,13 +202,11 @@ def test_no_cookie_means_signed_out(company: Company) -> None:
 
 
 def test_session_from_one_company_does_not_work_at_another(
-    app: FastAPI, engine: Engine, settings: Settings, company: Company
+    app: FastAPI, company: Company, extra_companies: Extra
 ) -> None:
     owner = owner_with_2fa(company)
     stolen = owner.client.cookies.get(SESSION_COOKIE)
-    other = provision_tenant(
-        engine, settings, f"other-{uuid.uuid4().hex[:8]}", "Other Co", "CA", "x@other.example.com"
-    )
+    other, _ = extra_companies("Other Co")
     c = client_for(app, other.slug)
     c.cookies.set(SESSION_COOKIE, stolen, domain=f"{other.slug}.parttrail.app")
     assert c.get("/api/auth/me").status_code == 401
@@ -217,18 +220,12 @@ def test_unknown_company_subdomain(app: FastAPI) -> None:
     assert r.status_code == 404
 
 
-def test_invite_link_only_works_at_its_own_company(
-    app: FastAPI, engine: Engine, settings: Settings
-) -> None:
-    a = provision_tenant(
-        engine, settings, f"a-{uuid.uuid4().hex[:8]}", "A Co", "CA", "o@a.example.com"
-    )
-    b = provision_tenant(
-        engine, settings, f"b-{uuid.uuid4().hex[:8]}", "B Co", "CA", "o@b.example.com"
-    )
+def test_invite_link_only_works_at_its_own_company(app: FastAPI, extra_companies: Extra) -> None:
+    _, a_token = extra_companies("A Co")
+    b, _ = extra_companies("B Co")
     r = client_for(app, b.slug).post(
         "/api/auth/accept-invite",
-        json={"token": a.invite_token, "full_name": "Sneaky", "password": PASSWORD},
+        json={"token": a_token, "full_name": "Sneaky", "password": PASSWORD},
     )
     assert r.status_code == 410
 
@@ -293,7 +290,7 @@ def test_expired_invite_is_refused(app: FastAPI, company: Company, engine: Engin
         headers=owner.headers,
     )
     token = r.json()["invite_url"].split("#token=", 1)[1]
-    with engine.begin() as conn:
+    with company.admin.begin() as conn:
         conn.execute(
             text(
                 "UPDATE invites SET expires_at = now() - interval '1 minute' WHERE tenant_id = :t"
@@ -351,28 +348,54 @@ def test_invite_needs_a_valid_email(company: Company, email: str) -> None:
 
 
 def test_cli_creates_company_and_prints_owner_link(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    settings: Settings,
+    engine: Engine,
+    databases: CompanyDatabases,
+    directory: Directory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
     monkeypatch.setenv("PARTTRAIL_BASE_DOMAIN", "localhost")
     monkeypatch.setenv("PARTTRAIL_PUBLIC_PORT", "5173")
+    # No template here: the new database is migrated from scratch, the slower path.
+    monkeypatch.delenv("PARTTRAIL_COMPANY_TEMPLATE_DB", raising=False)
     slug = f"cli-{uuid.uuid4().hex[:8]}"
-    assert (
-        cli_main(
-            [
-                "create-tenant",
-                "--slug",
-                slug,
-                "--name",
-                "CLI Co",
-                "--owner-email",
-                "o@cli.example.com",
-            ]
-        )
-        == 0
-    )
+    args = ["create-company", "--slug", slug, "--name", "CLI Co", "--owner-email", "o@cli.test"]
+    assert cli_main([*args, "--feature", "early_updates"]) == 0
     out = capsys.readouterr().out
     assert f"http://{slug}.localhost:5173/accept-invite#token=" in out
+    made = directory.by_slug(slug)
+    assert made is not None and made.has("early_updates")
+    try:
+        assert cli_main(args) == 1
+        assert "already in use" in capsys.readouterr().out
+        assert cli_main(["reset-logins"]) == 0
+        assert f"{slug}: login reset." in capsys.readouterr().out
+        with databases.engine(made).connect() as conn:  # the password still works
+            assert conn.execute(text("SELECT current_database()")).scalar_one() == made.db_name
+        monkeypatch.setenv("PARTTRAIL_COMPANY_TEMPLATE_DB", TEMPLATE)
+        assert cli_main(["migrate"]) == 0
+        updated = [x for x in capsys.readouterr().out.splitlines() if x.endswith("up to date.")]
+        assert updated[0] == f"{slug}: up to date."  # early-update companies go first
+    finally:
+        databases.forget(made)
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM companies WHERE id = :i"), {"i": made.id})
+        provisioning.drop_database(settings, made.db_name)
+
+
+def test_migrations_stop_at_the_first_failing_company(
+    settings: Settings, tenant_a: SeededTenant, tenant_b: SeededTenant
+) -> None:
+    def migrate(url: object) -> None:
+        if tenant_b.db_name in str(url):
+            raise RuntimeError("broken migration")
+
+    companies = sorted([tenant_a.record, tenant_b.record], key=lambda c: c.slug)
+    report = provisioning.migrate_all(settings, companies, migrate=migrate)
+    assert report.failed == tenant_b.slug
+    assert report.updated == [c.slug for c in companies[: companies.index(tenant_b.record)]]
 
 
 def test_sign_in_is_logged_without_personal_data(company: Company) -> None:
