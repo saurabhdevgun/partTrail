@@ -18,7 +18,13 @@ P = Permission
 EXPECTED = {
     Role.OWNER: set(P),
     Role.MANAGER: set(P) - {P.MANAGE_COMPANY},
-    Role.SALES: {P.VIEW_INVENTORY, P.VIEW_CUSTOMERS, P.VIEW_PRICES, P.USE_ASSISTANT},
+    Role.SALES: {
+        P.VIEW_INVENTORY,
+        P.VIEW_CUSTOMERS,
+        P.VIEW_PRICES,
+        P.USE_ASSISTANT,
+        P.UPLOAD_DOCUMENTS,
+    },
     Role.VIEWER: {P.VIEW_INVENTORY},
 }
 

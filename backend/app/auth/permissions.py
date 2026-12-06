@@ -20,6 +20,7 @@ class Permission(StrEnum):
     VIEW_MONEY = "view_money"  # money in and out, receivables, revenue
     VIEW_EXPENSES = "view_expenses"  # expenses and bills
     USE_ASSISTANT = "use_assistant"  # the AI chatbot (it only sees what the role may see)
+    UPLOAD_DOCUMENTS = "upload_documents"  # receipts, bills, orders, stock lists (own uploads)
     MANAGE_USERS = "manage_users"  # invite users, change roles
     MANAGE_COMPANY = "manage_company"  # QuickBooks connection, company settings
     VIEW_AUDIT_LOG = "view_audit_log"
@@ -36,6 +37,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.VIEW_CUSTOMERS,
             Permission.VIEW_PRICES,
             Permission.USE_ASSISTANT,
+            Permission.UPLOAD_DOCUMENTS,
         }
     ),
     Role.VIEWER: frozenset({Permission.VIEW_INVENTORY}),

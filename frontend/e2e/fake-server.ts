@@ -8,7 +8,8 @@ export const OWNER = {
   role: "owner",
   permissions: [
     "view_inventory", "view_customers", "view_prices", "view_costs", "view_money",
-    "view_expenses", "use_assistant", "manage_users", "manage_company", "view_audit_log",
+    "view_expenses", "use_assistant", "upload_documents", "manage_users", "manage_company",
+    "view_audit_log",
   ],
   mfa_state: "complete",
   totp_enabled: true,

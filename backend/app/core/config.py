@@ -97,6 +97,8 @@ class Settings(BaseModel):
     # Folder with the local embedding model (python -m app.cli download-model). Empty: the
     # question filter is off and every question goes to the AI router.
     embedding_model_dir: str = ""
+    # Tesseract languages for reading photos and scans (installed language packs).
+    ocr_languages: str = "eng+fra"
 
     @field_validator("base_domain")
     @classmethod
@@ -106,6 +108,13 @@ class Settings(BaseModel):
             return value
         if "://" in value or not _DOMAIN_RE.match(value):
             raise ValueError("base_domain must be a bare domain such as parttrail.app")
+        return value
+
+    @field_validator("ocr_languages")
+    @classmethod
+    def _check_ocr_languages(cls, value: str) -> str:
+        if not re.match(r"^[a-z_]{3,10}(\+[a-z_]{3,10}){0,4}$", value):
+            raise ValueError("ocr_languages must look like eng+fra")
         return value
 
     @field_validator("company_template_db")
@@ -245,6 +254,7 @@ class Settings(BaseModel):
             "ai_xai_api_key",
             "phoenix_endpoint",
             "embedding_model_dir",
+            "ocr_languages",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():

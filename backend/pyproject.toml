@@ -18,6 +18,11 @@ dependencies = [
     "onnxruntime>=1.20",
     "tokenizers>=0.21",
     "numpy>=2.0",
+    # Reading uploaded documents (app/documents): photos, PDFs, Excel. OCR is Tesseract,
+    # installed on the server (apt: tesseract-ocr tesseract-ocr-fra).
+    "pillow>=11.0",
+    "pypdfium2>=4.30",
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]
@@ -71,7 +76,7 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 "app/reports/**" = ["S608"]
 
 [[tool.mypy.overrides]]
-module = ["onnxruntime", "onnxruntime.*"]
+module = ["onnxruntime", "onnxruntime.*", "openpyxl", "openpyxl.*", "pypdfium2", "pypdfium2.*"]
 ignore_missing_imports = true
 
 [tool.mypy]

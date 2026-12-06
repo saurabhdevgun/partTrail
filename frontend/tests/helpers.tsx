@@ -50,6 +50,7 @@ export const ALL = [
   "view_money",
   "view_expenses",
   "use_assistant",
+  "upload_documents",
   "manage_users",
   "manage_company",
   "view_audit_log",
@@ -70,7 +71,7 @@ export const SALES: Me = {
   email: "sam@acme.example",
   full_name: "Sam Ruiz",
   role: "sales",
-  permissions: ["view_inventory", "view_customers", "view_prices", "use_assistant"],
+  permissions: ["view_inventory", "view_customers", "view_prices", "use_assistant", "upload_documents"],
 };
 
 export const VIEWER: Me = {

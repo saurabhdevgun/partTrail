@@ -269,6 +269,7 @@ def test_audit_log_cannot_be_changed_even_by_the_owner(shared: Shared) -> None:
         "SELECT * FROM users",
         "SELECT * FROM ai_settings",
         "SELECT * FROM tenant_keys",
+        "SELECT * FROM documents",
     ],
 )
 def test_ai_reader_role_cannot_read_private_columns(shared: Shared, sql: str) -> None:

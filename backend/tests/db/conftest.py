@@ -57,6 +57,7 @@ TENANT_TABLES = (
     "oauth_states",
     "ai_settings",
     "ai_usage",
+    "documents",
 )
 
 
@@ -264,6 +265,13 @@ def seed_rows(engine: Engine, admin: Engine, tid: uuid.UUID, slug: str, name: st
                 "VALUES (:h, :t, :u, 'quickbooks', now() + interval '10 minutes')"
             ),
             {"h": os.urandom(32), "t": tid, "u": user},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO documents (tenant_id, uploaded_by, file_type, size_bytes, sha256, "
+                "filename_enc, content_enc) VALUES (:t, :u, 'csv', 3, :h, :f, :c)"
+            ),
+            {"t": tid, "u": user, "h": os.urandom(32), "f": os.urandom(40), "c": os.urandom(40)},
         )
         conn.execute(
             text("INSERT INTO tenant_keys (tenant_id, version, wrapped_key) VALUES (:t, 1, :w)"),

@@ -20,6 +20,7 @@ export type Permission =
   | "view_money"
   | "view_expenses"
   | "use_assistant"
+  | "upload_documents"
   | "manage_users"
   | "manage_company"
   | "view_audit_log";

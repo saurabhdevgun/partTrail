@@ -92,6 +92,18 @@ def ai_key_context(tenant_id: UUID, _key: str) -> str:
     return f"ai.key:{tenant_id}"
 
 
+def document_content_context(tenant_id: UUID, document_id: str) -> str:
+    return f"documents.content:{tenant_id}:{document_id}"
+
+
+def document_filename_context(tenant_id: UUID, document_id: str) -> str:
+    return f"documents.filename:{tenant_id}:{document_id}"
+
+
+def document_extracted_context(tenant_id: UUID, document_id: str) -> str:
+    return f"documents.extracted:{tenant_id}:{document_id}"
+
+
 # Every sealed column must be listed here so key rotation can re-seal it.
 SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("users", "totp_secret_enc", "id", totp_context),
@@ -99,6 +111,9 @@ SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("qbo_connections", "refresh_token_enc", "tenant_id", qbo_refresh_context),
     SealedColumn("qbo_connections", "realm_id_enc", "tenant_id", qbo_realm_context),
     SealedColumn("ai_settings", "own_key_enc", "tenant_id", ai_key_context),
+    SealedColumn("documents", "filename_enc", "id", document_filename_context),
+    SealedColumn("documents", "content_enc", "id", document_content_context),
+    SealedColumn("documents", "extracted_enc", "id", document_extracted_context),
 )
 
 
@@ -107,13 +122,25 @@ def reseal_tenant(conn: Connection, cipher: TenantCipher, tenant_id: UUID) -> in
     store = DbKeyStore(conn)
     changed = 0
     for col in SEALED_COLUMNS:
-        rows = conn.execute(
-            text(
-                f"SELECT {col.key} AS k, {col.column} AS v FROM {col.table} "  # noqa: S608
-                f"WHERE {col.column} IS NOT NULL FOR UPDATE"
+        # Keys first, then one value at a time: document files can be up to 15 MB each.
+        keys = (
+            conn.execute(
+                text(
+                    f"SELECT {col.key} FROM {col.table} "  # noqa: S608
+                    f"WHERE {col.column} IS NOT NULL FOR UPDATE"
+                )
             )
-        ).all()
-        for row in rows:
+            .scalars()
+            .all()
+        )
+        for key in keys:
+            row = conn.execute(
+                text(
+                    f"SELECT {col.key} AS k, {col.column} AS v FROM {col.table} "  # noqa: S608
+                    f"WHERE {col.key} = :k"
+                ),
+                {"k": key},
+            ).one()
             sealed = bytes(row.v)
             if not cipher.needs_reseal(store, tenant_id, sealed):
                 continue

@@ -21,6 +21,7 @@ from app.ai.question_filter import QuestionFilter
 from app.ai.tracing import make_provider
 from app.api import ai as ai_api
 from app.api import auth as auth_api
+from app.api import documents as documents_api
 from app.api import lookups as lookups_api
 from app.api import money as money_api
 from app.api import quickbooks as quickbooks_api
@@ -180,6 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_api.router)
     app.include_router(users_api.router)
+    app.include_router(documents_api.router)
     app.include_router(quickbooks_api.router)
     app.include_router(lookups_api.router)
     app.include_router(money_api.router)
