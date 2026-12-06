@@ -302,6 +302,7 @@ def test_running_again_updates_and_removes_deleted_transactions(
     invoice = records["Invoice"][0]
     invoice["Line"] = [item_line("1", "11", 3, 80)]  # the invoice was edited
     records["Invoice"][1]["TxnDate"] = "garbled"  # unreadable now: skipped, but kept
+    records["Invoice"].append({"TxnDate": "2026-12-01"})  # no id: skipped
     records["SalesReceipt"] = []  # deleted in QuickBooks... but an empty answer is not trusted
     records["Payment"] = [{"Id": "301", "TxnDate": "2026-12-03", "TotalAmt": 5}]  # 300 deleted
 
@@ -309,7 +310,7 @@ def test_running_again_updates_and_removes_deleted_transactions(
 
     details = last_audit(engine, company, "quickbooks_imported")
     assert details["customers"] == {"inserted": 0, "updated": 2, "skipped": 2, "removed": 0}
-    assert details["invoices"] == {"inserted": 0, "updated": 1, "skipped": 1, "removed": 0}
+    assert details["invoices"] == {"inserted": 0, "updated": 1, "skipped": 2, "removed": 0}
     assert details["sales_receipts"]["removed"] == 0
     assert details["customer_payments"] == {
         "inserted": 1,
