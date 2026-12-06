@@ -22,7 +22,8 @@ CLIENT_ID = "test-client"
 CLIENT_SECRET = "test-secret"  # noqa: S105 - fake
 _API = re.compile(r"^/v3/company/(?P<realm>[^/]+)/(?P<rest>.+)$")
 _QUERY = re.compile(
-    r"SELECT \* FROM (?P<entity>\w+) STARTPOSITION (?P<start>\d+) MAXRESULTS (?P<max>\d+)"
+    r"SELECT \* FROM (?P<entity>\w+)(?P<all> WHERE Active IN \(true, false\))?"
+    r" STARTPOSITION (?P<start>\d+) MAXRESULTS (?P<max>\d+)$"
 )
 
 
@@ -148,6 +149,8 @@ class FakeIntuit:
             if not found:
                 return fault(400, "QueryParserError", "Bad query", "4000")
             records = company["records"].get(found["entity"], [])
+            if not found["all"]:  # like QuickBooks: inactive names only when asked for
+                records = [r for r in records if r.get("Active", True) is not False]
             start, size = int(found["start"]), int(found["max"])
             page = records[start - 1 : start - 1 + size]
             body = {"QueryResponse": {found["entity"]: page} if page else {}}

@@ -9,13 +9,18 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 3 | Sign-up, login, 2FA, roles, tenant from subdomain | Done |
 | 4 | Encryption and audit log | Done |
 | 5 | QuickBooks connect (OAuth) | Done |
-| 6 | Full history import | Next |
-| 7 | Ongoing sync (webhooks + CDC) | |
-| 8 | Search and special-rate API | |
-| 9 | Money API | |
-| 10 | Frontend shell and search screens | |
-| 11 | Dashboard charts | |
-| 12 | AI assistant (LangGraph) | |
-| 13 | Chat screen, guardrails, user admin | |
-| 14 | UI, accessibility, speed and security tests | |
-| 15 | Go live | |
+| 6 | Server logging with masking; import customers, vendors and parts | Done |
+| 7 | Import transactions (invoices, receipts, bills, expenses, payments) | Next |
+| 8 | Ongoing sync (webhooks + change data capture) | |
+| 9 | Search API: parts, customers, invoices by customer and part | |
+| 10 | Money API: daily in/out, expenses, bills due, revenue | |
+| 11 | Frontend shell (from the approved v2 wireframes) | |
+| 12 | Dashboard | |
+| 13 | AI model layer (Claude, OpenAI, Gemini, Grok) + Phoenix tracing | |
+| 14 | Semantic router + guarded SQL assistant | |
+| 15 | Document intake: filename, OCR (no AI yet) | |
+| 16 | AI extraction + confirmed QuickBooks writes | |
+| 17 | Chat, upload and review screens | |
+| 18 | Evals | |
+| 19 | UI, accessibility, speed and security tests | |
+| 20 | Go live | |

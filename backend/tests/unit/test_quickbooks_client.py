@@ -169,6 +169,16 @@ class TestClient:
         assert items[-1]["Name"] == "Part 2500"
         assert client.calls["read"] == 3
 
+    def test_inactive_records_only_when_asked(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        fake.companies[REALM]["records"]["Customer"] = [
+            {"Id": "1", "DisplayName": "Open", "Active": True},
+            {"Id": "2", "DisplayName": "Closed", "Active": False},
+        ]
+        assert [c["Id"] for c in client.query_all("Customer")] == ["1"]
+        assert [c["Id"] for c in client.query_all("Customer", include_inactive=True)] == ["1", "2"]
+        assert "WHERE Active IN (true, false)" in fake.requests[-1].url.params["query"]
+
     def test_empty_entity(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
         client, _, _ = connected(fake, oauth)
         assert list(client.query_all("Vendor")) == []

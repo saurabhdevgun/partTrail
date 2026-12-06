@@ -30,6 +30,7 @@ from app.auth import service
 from app.auth.permissions import Permission
 from app.db.session import no_tenant_transaction, tenant_transaction
 from app.quickbooks import connection as qbo
+from app.quickbooks import importer
 from app.quickbooks.client import QboApiError, QboClient
 from app.quickbooks.oauth import IntuitAuthError, IntuitOAuth, IntuitUnavailable, TokenSet
 from app.tenancy import SLUG_RE
@@ -235,3 +236,98 @@ def disconnect(
             actor=auth.session.user_id,
             ip=client_ip(request),
         )
+
+
+# ---------------------------------------------------------------------------------------------
+# Importing customers, vendors and parts
+# ---------------------------------------------------------------------------------------------
+
+
+class EntityImportOut(BaseModel):
+    entity: str
+    fetched: int
+    inserted: int
+    updated: int
+    skipped: int
+
+
+class ImportOut(BaseModel):
+    results: list[EntityImportOut]
+    quickbooks_calls: int
+
+
+class EntityStateOut(BaseModel):
+    entity: str
+    record_count: int | None
+    last_full_import_at: datetime | None
+    last_attempt_at: datetime | None
+    last_error: str | None
+
+
+@router.get("/import", response_model=list[EntityStateOut])
+def import_status(auth: FullSessionDep, engine: EngineDep) -> list[EntityStateOut]:
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        states = importer.import_state(conn)
+    return [EntityStateOut(**vars(s)) for s in states]
+
+
+@router.post("/import", response_model=ImportOut)
+def run_import(
+    request: Request,
+    auth: OwnerDep,
+    engine: EngineDep,
+    cipher: CipherDep,
+    oauth: OAuthDep,
+    http: HttpDep,
+) -> ImportOut:
+    """Copy customers, vendors and parts from QuickBooks. Safe to run again: it updates."""
+    tenant_id = auth.tenant.id
+    try:
+        client = importer.open_client(engine, cipher, oauth, http, tenant_id)
+        results = importer.import_master_data(engine, tenant_id, client)
+    except qbo.NotConnected as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Connect QuickBooks first.") from exc
+    except qbo.NeedsReconnect as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "QuickBooks needs to be connected again."
+        ) from exc
+    except importer.ImportBusy as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "An import is already running for this company."
+        ) from exc
+    except IntuitUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "QuickBooks sign-in is not answering. Try again."
+        ) from exc
+    except QboApiError as exc:
+        with tenant_transaction(engine, tenant_id) as conn:
+            service.audit(
+                conn,
+                tenant_id,
+                "quickbooks_import_failed",
+                actor=auth.session.user_id,
+                ip=client_ip(request),
+                details={"status": exc.status, "code": exc.code},
+            )
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "QuickBooks returned an error part way through. What was copied is kept; "
+            "running the import again continues where it left off.",
+        ) from exc
+
+    with tenant_transaction(engine, tenant_id) as conn:
+        service.audit(
+            conn,
+            tenant_id,
+            "quickbooks_imported",
+            actor=auth.session.user_id,
+            ip=client_ip(request),
+            details={
+                r.entity: {"inserted": r.inserted, "updated": r.updated, "skipped": r.skipped}
+                for r in results
+            },
+        )
+    return ImportOut(
+        results=[EntityImportOut(**vars(r)) for r in results],
+        quickbooks_calls=client.calls["read"],
+    )

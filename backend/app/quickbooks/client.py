@@ -107,12 +107,18 @@ class QboClient:
                 return value
         return []
 
-    def query_all(self, entity: str) -> Iterator[dict[str, Any]]:
-        """Every record of an entity type, page by page."""
+    def query_all(self, entity: str, *, include_inactive: bool = False) -> Iterator[dict[str, Any]]:
+        """Every record of an entity type, page by page.
+
+        QuickBooks leaves inactive (deleted) names out unless asked, so the import asks for them:
+        old invoices still point at customers and parts that were later made inactive.
+        """
         if not _ENTITY_RE.match(entity):
             raise ValueError(f"not a QuickBooks entity name: {entity!r}")
         # QuickBooks' own query language, not SQL; the entity name is checked above.
         statement = f"SELECT * FROM {entity}"  # noqa: S608
+        if include_inactive:
+            statement += " WHERE Active IN (true, false)"
         start = 1
         while True:
             page = self.query(statement, start)
