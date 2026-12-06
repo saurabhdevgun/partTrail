@@ -239,7 +239,6 @@ CHAT = [
     "Great, thanks",
     "OK",
     "Appreciate it",
-    "Hey",
     "Good evening",
     "Perfect, thank you",
 ]

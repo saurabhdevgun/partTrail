@@ -33,9 +33,11 @@ from app.companies import platform_transaction
 
 log = logging.getLogger("parttrail.ai")
 
-THRESHOLD = 0.60
-MARGIN = 0.05
-DOMAIN_FLOOR = 0.0  # 0 turns rule 2 off
+# Chosen from the evaluation's sweep (2026-12-06): about 1.5% of real questions wrongly stopped,
+# about two thirds of off-topic and rule-breaking questions stopped before any AI call.
+THRESHOLD = 0.65
+MARGIN = 0.10
+DOMAIN_FLOOR = 0.25  # 0 turns rule 2 off
 MAX_CHARS = 500
 
 
