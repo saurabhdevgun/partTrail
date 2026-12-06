@@ -48,7 +48,7 @@ describe("GlobalSearch", () => {
     fireEvent.keyDown(box, { key: "ArrowDown" });
     fireEvent.keyDown(box, { key: "ArrowDown" });
     fireEvent.keyDown(box, { key: "ArrowUp" });
-    expect(box.getAttribute("aria-activedescendant")).toBe("hit-cc-58");
+    await waitFor(() => expect(box.getAttribute("aria-activedescendant")).toBe("hit-cc-58"));
     fireEvent.keyDown(box, { key: "Enter" });
     expect(window.location.pathname).toBe("/customers/c-58");
     expect((box as HTMLInputElement).value).toBe("");
