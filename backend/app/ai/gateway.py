@@ -130,43 +130,52 @@ def save(
         )
         hint, key_provider = own_key[-4:], provider
     consented = current.consented_at is not None or consent
-    conn.execute(
+    values = {
+        "t": tenant_id,
+        "enabled": enabled and consented,
+        "provider": provider,
+        "model": model,
+        "source": key_source,
+        "key": sealed,
+        "key_provider": key_provider,
+        "hint": hint,
+        "limit": monthly_limit_usd,
+        "consent": consent and current.consented_at is None,
+        "user": str(user_id),
+    }
+    # An update first: Postgres checks a row's rules on the new row before ON CONFLICT would
+    # merge it with the stored key and consent, so an upsert can't keep them.
+    updated = conn.execute(
         text(
             """
-            INSERT INTO ai_settings (tenant_id, enabled, provider, model, key_source,
-                own_key_enc, own_key_provider, own_key_hint, monthly_limit_usd,
-                consented_by, consented_at)
-            VALUES (:t, :enabled, :provider, :model, :source, :key, :key_provider, :hint,
-                :limit, CASE WHEN :consent THEN CAST(:user AS uuid) END,
-                CASE WHEN :consent THEN now() END)
-            ON CONFLICT (tenant_id) DO UPDATE SET
-                enabled = EXCLUDED.enabled,
-                provider = EXCLUDED.provider,
-                model = EXCLUDED.model,
-                key_source = EXCLUDED.key_source,
-                own_key_enc = coalesce(EXCLUDED.own_key_enc, ai_settings.own_key_enc),
-                own_key_provider = EXCLUDED.own_key_provider,
-                own_key_hint = EXCLUDED.own_key_hint,
-                monthly_limit_usd = EXCLUDED.monthly_limit_usd,
-                consented_by = coalesce(ai_settings.consented_by, EXCLUDED.consented_by),
-                consented_at = coalesce(ai_settings.consented_at, EXCLUDED.consented_at),
+            UPDATE ai_settings SET
+                enabled = :enabled, provider = :provider, model = :model, key_source = :source,
+                own_key_enc = coalesce(CAST(:key AS bytea), own_key_enc),
+                own_key_provider = :key_provider, own_key_hint = :hint,
+                monthly_limit_usd = :limit,
+                consented_by = coalesce(consented_by,
+                                        CASE WHEN :consent THEN CAST(:user AS uuid) END),
+                consented_at = coalesce(consented_at, CASE WHEN :consent THEN now() END),
                 updated_at = now()
+            WHERE tenant_id = :t
             """
         ),
-        {
-            "t": tenant_id,
-            "enabled": enabled and consented,
-            "provider": provider,
-            "model": model,
-            "source": key_source,
-            "key": sealed,
-            "key_provider": key_provider,
-            "hint": hint,
-            "limit": monthly_limit_usd,
-            "consent": consent and current.consented_at is None,
-            "user": str(user_id),
-        },
+        values,
     )
+    if updated.rowcount == 0:
+        conn.execute(
+            text(
+                """
+                INSERT INTO ai_settings (tenant_id, enabled, provider, model, key_source,
+                    own_key_enc, own_key_provider, own_key_hint, monthly_limit_usd,
+                    consented_by, consented_at)
+                VALUES (:t, :enabled, :provider, :model, :source, :key, :key_provider, :hint,
+                    :limit, CASE WHEN :consent THEN CAST(:user AS uuid) END,
+                    CASE WHEN :consent THEN now() END)
+                """
+            ),
+            values,
+        )
     return load(conn)
 
 

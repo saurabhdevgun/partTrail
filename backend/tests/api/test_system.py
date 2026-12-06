@@ -148,3 +148,14 @@ def test_shutdown_closes_connections() -> None:
     with TestClient(app, base_url=SITE) as c:
         assert c.get("/api/health").status_code == 200
     assert app.state.http.is_closed
+
+
+def test_shutdown_flushes_traces() -> None:
+    app = create_app(Settings(environment="test", phoenix_endpoint="http://127.0.0.1:9/"))
+    provider = app.state.tracer_provider
+    assert provider is not None
+    with TestClient(app, base_url=SITE) as c:
+        assert c.get("/api/health").status_code == 200
+    assert app.state.ai_http.is_closed
+    # A second shutdown is a no-op once the first has run.
+    provider.shutdown()

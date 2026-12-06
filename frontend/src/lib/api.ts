@@ -50,7 +50,7 @@ export function query(params: Params): string {
 }
 
 export interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   signal?: AbortSignal;
   /** For the sign-in screen: a 401 there is a wrong password, not an ended session. */
