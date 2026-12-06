@@ -22,7 +22,7 @@ describe("App", () => {
     goTo("/");
     server({ "/api/auth/me": OWNER, "/api/integrations/quickbooks/import": STATUS });
     render(<App />);
-    expect(await screen.findByRole("heading", { name: "Hello, Olive" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /, Olive$/ })).toBeTruthy();
     expect(screen.getAllByRole("link", { name: "Customers" }).length).toBeGreaterThan(0);
     expect(await screen.findByText("Not synced with QuickBooks yet")).toBeTruthy();
   });
@@ -101,7 +101,6 @@ describe("App", () => {
 
   it.each([
     ["/parts", "Parts"],
-    ["/parts/abc", "Parts"],
     ["/settings", "Settings"],
     ["/nowhere", "Page not found"],
   ])("routes %s", async (path, heading) => {
@@ -111,11 +110,19 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { level: 1, name: heading })).toBeTruthy();
   });
 
+  it("opens a part page", async () => {
+    goTo("/parts/abc");
+    server({ "/api/auth/me": OWNER, "/api/integrations/quickbooks/import": STATUS,
+             "/api/parts/abc": json({ detail: "No such part." }, 404) });
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toBe("No such part.");
+  });
+
   it("hides what a role can't use", async () => {
     goTo("/");
     server({ "/api/auth/me": VIEWER, "/api/integrations/quickbooks/import": STATUS });
     render(<App />);
-    await screen.findByRole("heading", { name: "Hello, Vic" });
+    await screen.findByRole("heading", { name: /, Vic$/ });
     expect(screen.queryAllByRole("link", { name: "Customers" })).toHaveLength(0);
     expect(screen.getAllByRole("link", { name: "Parts" }).length).toBeGreaterThan(0);
   });

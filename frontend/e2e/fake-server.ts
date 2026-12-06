@@ -32,6 +32,40 @@ const INVOICE = {
   overdue: false, matching_lines: null,
 };
 
+const BC3030 = {
+  id: "p-11", part_number: "BC-3030", name: "Brake chamber 30/30", description: null, type: "inventory",
+  active: true, qty_on_hand: "2.0000", reorder_point: "5.0000", low_stock: true, list_price: "100.0000",
+  purchase_cost: "62.0000",
+};
+const AD9 = { ...BC3030, id: "p-9", part_number: "AD-9", name: "Air dryer cartridge", qty_on_hand: "20.0000",
+              low_stock: false, list_price: "50.0000" };
+
+const PRICES = [
+  { customer_id: "c-58", customer_name: "Ridgeway Haulage", last_price: "85.0000", list_price: "100.0000",
+    diff_from_list_pct: "-15.00", last_sold_on: "2026-11-28", doc_number: "INV-2041", times_bought: 8 },
+  { customer_id: "c-61", customer_name: "Maple Freight", last_price: "92.0000", list_price: "100.0000",
+    diff_from_list_pct: "-8.00", last_sold_on: "2026-11-12", doc_number: "INV-2016", times_bought: 3 },
+];
+
+const WEEK = Array.from({ length: 30 }, (_, i) => ({
+  day: new Date(Date.UTC(2026, 10, 7 + i)).toISOString().slice(0, 10),
+  money_in: String(3000 + ((i * 37) % 11) * 200), money_out: "900.00", expenses: "200.00",
+  sales: String(2000 + ((i * 53) % 13) * 150),
+}));
+
+const DASHBOARD = {
+  day: "2026-12-06",
+  synced_up_to: new Date().toISOString(),
+  today: { money_in: "4820.00", money_out: "1265.00", expenses: "310.00", average_in: "4300.00", change_in_pct: "12",
+           last_7_days: WEEK.slice(-7) },
+  bills: { total: "9410.00", count: 3, overdue_total: "2150.00", overdue_count: 1,
+           bills: [{ id: "b1", vendor: "Fleetline Supply", due_date: "2026-12-04", balance: "2150.00", days_overdue: 2 },
+                   { id: "b2", vendor: "Northern Axle Co.", due_date: "2026-12-08", balance: "3880.00", days_overdue: -2 }] },
+  revenue: { this_month: "68900.00", last_month_to_date: "63800.00", change_pct: "8" },
+  low_stock: [{ id: "p-11", part_number: "BC-3030", name: "Brake chamber 30/30", qty_on_hand: "2.0000" }],
+  top_customers: [{ customer_id: "c-58", customer_name: "Ridgeway Haulage", sales: "9420.00" }],
+};
+
 export interface FakeState {
   signedIn: boolean;
   mfaRequired: boolean;
@@ -109,6 +143,37 @@ export async function fakeServer(page: Page, state: FakeState = { signedIn: true
                      last_doc_number: "INV-2041" },
         },
       });
+    }
+    if (path === "/api/dashboard") return fulfil(route, DASHBOARD);
+    if (path === "/api/money/daily") return fulfil(route, WEEK);
+    if (path === "/api/money/revenue") {
+      return fulfil(route, { months: [{ month: "2026-11-01", revenue: "63800.00" }, { month: "2026-12-01", revenue: "68900.00" }] });
+    }
+    if (path === "/api/parts") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const parts = [AD9, BC3030].filter((p) => p.part_number.toLowerCase().replace(/[^a-z0-9]/g, "").includes(q));
+      return fulfil(route, { parts, total: parts.length });
+    }
+    if (path === "/api/parts/p-11") {
+      return fulfil(route, { ...BC3030, last_bought: { txn_date: "2026-11-18", vendor: "Fleetline Supply", qty: "10.0000",
+                                                       unit_cost: "62.0000" },
+                             customer_prices: { customers: 2, lowest: "85.0000", highest: "92.0000" } });
+    }
+    if (path === "/api/parts/p-11/prices") {
+      const who = (url.searchParams.get("customer") ?? "").toLowerCase();
+      const rows = PRICES.filter((p) => p.customer_name.toLowerCase().includes(who));
+      return fulfil(route, rows.slice(0, Number(url.searchParams.get("limit") ?? 50)));
+    }
+    if (path === "/api/integrations/quickbooks") {
+      return fulfil(route, { status: "connected", company_name: "Sandbox Trucks Ltd", environment: "sandbox",
+                             connected_at: "2026-12-05T15:00:00Z", data_deleted_after: null });
+    }
+    if (path === "/api/company") {
+      return fulfil(route, { name: "Acme Truck Parts", slug: "acme", home_currency: "CAD", timezone: "America/Toronto" });
+    }
+    if (path === "/api/users") {
+      return fulfil(route, [{ id: "u1", email: OWNER.email, full_name: OWNER.full_name, role: "owner", is_active: true,
+                              totp_enabled: true, last_login_at: new Date().toISOString() }]);
     }
     return fulfil(route, { detail: "Not in the fake server" }, 404);
   });

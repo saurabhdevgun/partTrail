@@ -14,7 +14,7 @@ test.describe("signing in", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByLabel("6-digit code").fill("123456");
     await page.getByRole("button", { name: "Continue" }).click();
-    await expect(page.getByRole("heading", { name: "Hello, Olive" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /, Olive$/ })).toBeVisible();
   });
 
   test("and out again", async ({ page }) => {
@@ -61,8 +61,41 @@ test.describe("customers", () => {
   });
 });
 
+test.describe("home, parts and settings", () => {
+  test("the dashboard shows today's numbers", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/");
+    await expect(page.getByText("$4,820")).toBeVisible();
+    await expect(page.getByText("+8% on last month so far")).toBeVisible();
+    await page.getByRole("button", { name: "12 months" }).click();
+    await page.getByRole("region", { name: "Running low" }).getByRole("link", { name: /BC-3030/ }).click();
+    await expect(page.getByRole("heading", { name: "BC-3030" })).toBeVisible();
+  });
+
+  test("a part's prices, and what a customer paid", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/parts");
+    await page.getByLabel("Search parts by part number or name").fill("bc 3030");
+    await expect(page).toHaveURL(/q=bc/);
+    await page.locator('a[href="/parts/p-11"]:visible').first().click();
+    await page.getByLabel("Customer name").fill("ridge");
+    await expect(page.getByText("Ridgeway Haulage", { exact: true }).first()).toBeVisible();
+    await page.getByRole("link", { name: "Every invoice with BC-3030 for them →" }).click();
+    await expect(page.getByText("Last price for BC-3030")).toBeVisible();
+  });
+
+  test("settings show the QuickBooks link, the company and the team", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/settings/quickbooks?connected=1");
+    await expect(page.getByText(/QuickBooks is connected/)).toBeVisible();
+    await expect(page.getByText("Sandbox Trucks Ltd")).toBeVisible();
+    await expect(page.getByLabel("Time zone")).toHaveValue("America/Toronto");
+    await expect(page.getByRole("region", { name: "Team" }).getByText("Olive Grant")).toBeVisible();
+  });
+});
+
 test.describe("layout", () => {
-  for (const path of ["/", "/customers", "/customers/c-58?part=bc3030"]) {
+  for (const path of ["/", "/customers", "/customers/c-58?part=bc3030", "/parts", "/parts/p-11", "/settings"]) {
     test(`${path} fits the screen without sideways scrolling`, async ({ page }) => {
       await fakeServer(page);
       await page.goto(path);

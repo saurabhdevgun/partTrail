@@ -6,7 +6,11 @@ import { match, navigate, useLocation } from "./lib/router";
 import { AcceptInvite } from "./screens/AcceptInvite";
 import { Customer } from "./screens/Customer";
 import { Customers } from "./screens/Customers";
-import { ComingSoon, Home, NotFound } from "./screens/Placeholders";
+import { Home } from "./screens/Home";
+import { Part } from "./screens/Part";
+import { Parts } from "./screens/Parts";
+import { NotFound } from "./screens/Placeholders";
+import { Settings } from "./screens/Settings";
 import { SignIn } from "./screens/SignIn";
 
 type State =
@@ -23,8 +27,10 @@ function Screen() {
   if (path === "/customers") return <Customers />;
   const customer = match("/customers/:id", path);
   if (customer) return <Customer key={customer.id} id={customer.id} />;
-  if (path === "/parts" || match("/parts/:id", path)) return <ComingSoon section="parts" title="Parts" />;
-  if (path === "/settings") return <ComingSoon section="settings" title="Settings" />;
+  if (path === "/parts") return <Parts />;
+  const part = match("/parts/:id", path);
+  if (part) return <Part key={part.id} id={part.id} />;
+  if (path === "/settings" || path === "/settings/quickbooks") return <Settings />;
   return <NotFound />;
 }
 
