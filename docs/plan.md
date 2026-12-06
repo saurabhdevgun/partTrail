@@ -10,8 +10,8 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 4 | Encryption and audit log | Done |
 | 5 | QuickBooks connect (OAuth) | Done |
 | 6 | Server logging with masking; import customers, vendors and parts | Done |
-| 7 | Import transactions (invoices, receipts, bills, expenses, payments) | Next |
-| 8 | Ongoing sync (webhooks + change data capture) | |
+| 7 | Import transactions (invoices, receipts, bills, expenses, payments) | Done |
+| 8 | Ongoing sync (webhooks + change data capture) | Next |
 | 9 | Search API: parts, customers, invoices by customer and part | |
 | 10 | Money API: daily in/out, expenses, bills due, revenue | |
 | 11 | Frontend shell (from the approved v2 wireframes) | |
