@@ -74,6 +74,13 @@ class Settings(BaseModel):
     # Webhooks > Verifier Token in the Intuit developer portal. Without it, webhooks are refused
     # and the 15-minute change sync alone keeps data current.
     qbo_webhook_verifier: SecretStr = SecretStr("")
+    # PartTrail's own keys for each AI provider ("Both": companies may also bring their own).
+    ai_anthropic_api_key: SecretStr = SecretStr("")
+    ai_openai_api_key: SecretStr = SecretStr("")
+    ai_google_api_key: SecretStr = SecretStr("")
+    ai_xai_api_key: SecretStr = SecretStr("")
+    # Self-hosted Arize Phoenix, e.g. http://phoenix:6006. Empty: no tracing.
+    phoenix_endpoint: str = ""
 
     @field_validator("base_domain")
     @classmethod
@@ -193,6 +200,11 @@ class Settings(BaseModel):
             "qbo_environment",
             "qbo_redirect_uri",
             "qbo_webhook_verifier",
+            "ai_anthropic_api_key",
+            "ai_openai_api_key",
+            "ai_google_api_key",
+            "ai_xai_api_key",
+            "phoenix_endpoint",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():

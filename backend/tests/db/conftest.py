@@ -48,6 +48,8 @@ TENANT_TABLES = (
     "tenant_keys",
     "audit_anchors",
     "oauth_states",
+    "ai_settings",
+    "ai_usage",
 )
 
 
@@ -167,6 +169,19 @@ def seed_tenant(engine: Engine, name: str) -> SeededTenant:
                 "VALUES (:t, 'customer_payment', :c, '2026-11-03', 90)"
             ),
             {"t": tid, "c": customer},
+        )
+        conn.execute(
+            text("INSERT INTO ai_settings (tenant_id, model) VALUES (:t, 'claude-sonnet-5-5')"),
+            {"t": tid},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO ai_usage (tenant_id, purpose, provider, model, key_source, "
+                "input_tokens, output_tokens, cost_usd, duration_ms, ok) "
+                "VALUES (:t, 'seed', 'anthropic', 'claude-sonnet-5-5', 'platform', "
+                "1, 1, 0, 1, true)"
+            ),
+            {"t": tid},
         )
         conn.execute(
             text(

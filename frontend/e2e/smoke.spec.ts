@@ -91,6 +91,7 @@ test.describe("home, parts and settings", () => {
     await expect(page.getByText("Sandbox Trucks Ltd")).toBeVisible();
     await expect(page.getByLabel("Time zone")).toHaveValue("America/Toronto");
     await expect(page.getByRole("region", { name: "Team" }).getByText("Olive Grant")).toBeVisible();
+    await expect(page.getByLabel("Turn on the AI assistant")).not.toBeChecked();
   });
 });
 

@@ -1,4 +1,4 @@
-# Local development database. Production uses Neon (managed Postgres with TLS).
+# Local development: the database, and Arize Phoenix for tracing AI calls.
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -16,5 +16,17 @@ services:
       timeout: 5s
       retries: 10
 
+  # Open-source AI tracing: open http://localhost:6006 to see each model call (masked text,
+  # tokens, cost, time). Set PARTTRAIL_PHOENIX_ENDPOINT=http://localhost:6006 to send traces.
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    ports:
+      - "127.0.0.1:6006:6006"  # bound to this computer only
+    environment:
+      PHOENIX_WORKING_DIR: /data
+    volumes:
+      - phoenixdata:/data
+
 volumes:
   pgdata:
+  phoenixdata:

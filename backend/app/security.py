@@ -88,12 +88,17 @@ def qbo_realm_context(tenant_id: UUID, _key: str) -> str:
     return f"qbo.realm:{tenant_id}"
 
 
+def ai_key_context(tenant_id: UUID, _key: str) -> str:
+    return f"ai.key:{tenant_id}"
+
+
 # Every sealed column must be listed here so key rotation can re-seal it.
 SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("users", "totp_secret_enc", "id", totp_context),
     SealedColumn("qbo_connections", "access_token_enc", "tenant_id", qbo_access_context),
     SealedColumn("qbo_connections", "refresh_token_enc", "tenant_id", qbo_refresh_context),
     SealedColumn("qbo_connections", "realm_id_enc", "tenant_id", qbo_realm_context),
+    SealedColumn("ai_settings", "own_key_enc", "tenant_id", ai_key_context),
 )
 
 

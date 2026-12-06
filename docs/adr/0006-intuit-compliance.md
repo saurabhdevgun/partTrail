@@ -45,6 +45,11 @@ model provider (Anthropic, OpenAI, Google, xAI) can count as that. Decision:
 - The use is disclosed in the questionnaire and in PartTrail's privacy policy.
 - Tracing (Arize Phoenix) is self-hosted, so it is not a third party.
 
+Built on Day 13: `ai_settings` (off by default; `enabled` requires a recorded consent),
+`app/ai/privacy.py` (names, emails, phones masked; card and SIN numbers removed), traces carry
+only masked text passed through the log redactor, and a monthly spending cap applies to
+PartTrail's keys.
+
 ## API costs
 
 Writes to QuickBooks (Core calls) are free. Reads (CorePlus) are metered: the free Builder tier

@@ -175,6 +175,16 @@ export async function fakeServer(page: Page, state: FakeState = { signedIn: true
       return fulfil(route, [{ id: "u1", email: OWNER.email, full_name: OWNER.full_name, role: "owner", is_active: true,
                               totp_enabled: true, last_login_at: new Date().toISOString() }]);
     }
+    if (path === "/api/ai/settings") {
+      return fulfil(route, { enabled: false, provider: "anthropic", model: "claude-sonnet-5-5", key_source: "platform",
+                             own_key_provider: null, own_key_hint: null, monthly_limit_usd: "25.00", consented_at: null,
+                             usage_this_month: { calls: 0, cost_usd: "0", platform_cost_usd: "0" } });
+    }
+    if (path === "/api/ai/models") {
+      return fulfil(route, [{ id: "anthropic", name: "Anthropic Claude", platform_key: true,
+                              models: [{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", input_per_million: "2.00",
+                                         output_per_million: "10.00" }] }]);
+    }
     return fulfil(route, { detail: "Not in the fake server" }, 404);
   });
   return state;

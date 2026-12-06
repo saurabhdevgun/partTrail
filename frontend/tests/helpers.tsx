@@ -92,3 +92,34 @@ export function goTo(path: string): void {
 export function callsTo(calls: Call[], path: string): Call[] {
   return calls.filter((c) => c.url.pathname === path);
 }
+
+export const AI_OFF = {
+  enabled: false,
+  provider: "anthropic",
+  model: "claude-sonnet-5-5",
+  key_source: "platform",
+  own_key_provider: null,
+  own_key_hint: null,
+  monthly_limit_usd: "25.00",
+  consented_at: null,
+  usage_this_month: { calls: 0, cost_usd: "0", platform_cost_usd: "0" },
+};
+
+export const AI_MODELS = [
+  {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    platform_key: true,
+    models: [
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", input_per_million: "2.00", output_per_million: "10.00" },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", input_per_million: "1.00", output_per_million: "5.00" },
+    ],
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    platform_key: false,
+    models: [{ id: "gpt-5.4", label: "GPT-5.4", input_per_million: "2.50", output_per_million: "15.00" }],
+  },
+];
+

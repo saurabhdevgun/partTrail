@@ -14,6 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.ai.gateway import Gateway
+from app.ai.tracing import make_provider
+from app.api import ai as ai_api
 from app.api import auth as auth_api
 from app.api import lookups as lookups_api
 from app.api import money as money_api
@@ -57,6 +60,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         yield
         application.state.http.close()
+        application.state.ai_http.close()
+        if application.state.tracer_provider is not None:
+            application.state.tracer_provider.shutdown()
         application.state.engine.dispose()
 
     app = FastAPI(
@@ -73,6 +79,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.realm_index = build_realm_index(settings)
     app.state.audit_signer = build_audit_signer(settings)
     app.state.http = httpx.Client(follow_redirects=False)  # for Intuit; swapped out in tests
+    # Model providers get their own client: separate connection pool and timeouts.
+    app.state.ai_http = httpx.Client(follow_redirects=False)
+    app.state.tracer_provider = make_provider(settings.phoenix_endpoint)
+    app.state.ai = Gateway(
+        app.state.engine,
+        app.state.cipher,
+        settings,
+        app.state.ai_http,
+        build_log_redactor(settings),
+        app.state.tracer_provider.get_tracer("parttrail.ai") if app.state.tracer_provider else None,
+    )
 
     @app.middleware("http")
     async def only_our_hosts(
@@ -154,4 +171,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(quickbooks_api.router)
     app.include_router(lookups_api.router)
     app.include_router(money_api.router)
+    app.include_router(ai_api.router)
     return app

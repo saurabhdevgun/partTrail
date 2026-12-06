@@ -9,6 +9,7 @@ import { useSession } from "../lib/auth";
 import { ago, day } from "../lib/format";
 import { useApi } from "../lib/hooks";
 import { navigate, useLocation } from "../lib/router";
+import { AiSettings } from "./AiSettings";
 
 interface Connection {
   status: "connected" | "needs_reauth" | "disconnected";
@@ -510,6 +511,7 @@ export function Settings() {
         <QuickBooks />
         <div class="flex flex-col gap-4">
           <CompanySettings />
+          <AiSettings />
           <Card class="p-5 flex flex-col gap-2 text-[15px]" label="Security">
             <h2 class="text-[17px] font-semibold">Security</h2>
             <p>

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browser, CONNECT_RESULTS, Settings } from "../src/screens/Settings";
-import { callsTo, goTo, json, OWNER, SALES, server, signedIn } from "./helpers";
+import { AI_MODELS, AI_OFF, callsTo, goTo, json, OWNER, SALES, server, signedIn } from "./helpers";
 
 afterEach(() => {
   cleanup();
@@ -44,6 +44,8 @@ function routes(overrides: Record<string, unknown> = {}) {
     "/api/integrations/quickbooks/import": IMPORTED,
     "/api/company": COMPANY,
     "/api/users": PEOPLE,
+    "/api/ai/settings": AI_OFF,
+    "/api/ai/models": AI_MODELS,
     ...overrides,
   };
 }
