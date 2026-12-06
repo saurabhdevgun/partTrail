@@ -26,14 +26,18 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import Engine, text
+from starlette.concurrency import run_in_threadpool
 
 from app.auth import service
 from app.auth.permissions import Permission
+from app.core.keyring import TenantCipher
+from app.core.logs import get_logger
 from app.db.session import no_tenant_transaction, tenant_transaction
 from app.quickbooks import connection as qbo
-from app.quickbooks import importer, retention
+from app.quickbooks import importer, retention, sync, webhooks
 from app.quickbooks.client import QboApiError, QboClient
 from app.quickbooks.oauth import IntuitAuthError, IntuitOAuth, IntuitUnavailable, TokenSet
+from app.security import RealmIndex
 from app.tenancy import SLUG_RE
 
 from .deps import (
@@ -48,6 +52,7 @@ from .deps import (
 )
 
 router = APIRouter(prefix="/api/integrations/quickbooks", tags=["quickbooks"])
+log = get_logger("parttrail.quickbooks.api")
 
 OwnerDep = Annotated[Auth, Depends(require(Permission.MANAGE_COMPANY))]
 SETTINGS_PAGE = "/settings/quickbooks"
@@ -293,6 +298,8 @@ class EntityStateOut(BaseModel):
 
 class ImportStatusOut(BaseModel):
     running: bool
+    synced_up_to: datetime | None  # data reflects QuickBooks as of this moment
+    sync_error: str | None
     entities: list[EntityStateOut]
 
 
@@ -300,8 +307,14 @@ class ImportStatusOut(BaseModel):
 def import_status(auth: FullSessionDep, engine: EngineDep) -> ImportStatusOut:
     with tenant_transaction(engine, auth.tenant.id) as conn:
         states = importer.import_state(conn)
+        changes = conn.execute(
+            text("SELECT last_change_sync_at, last_error FROM sync_state WHERE entity = :e"),
+            {"e": importer.CHANGES},
+        ).one_or_none()
     return ImportStatusOut(
         running=importer.is_running(engine, auth.tenant.id),
+        synced_up_to=changes[0] if changes else None,
+        sync_error=changes[1] if changes else None,
         entities=[EntityStateOut(**vars(s)) for s in states],
     )
 
@@ -383,3 +396,67 @@ def run_import(
                 },
             },
         )
+
+
+# ---------------------------------------------------------------------------------------------
+# Webhooks: QuickBooks tells us something changed
+# ---------------------------------------------------------------------------------------------
+
+
+@router.post("/webhooks")
+async def receive_webhook(
+    request: Request,
+    background: BackgroundTasks,
+    settings: SettingsDep,
+    engine: EngineDep,
+    realm_index: RealmIndexDep,
+    cipher: CipherDep,
+    http: HttpDep,
+) -> dict[str, int]:
+    """Called by Intuit on the main site. Must answer within 3 seconds, so the sync itself runs
+    after the response. Anything we cannot use is still answered 200, so Intuit does not hold
+    back later notifications retrying one we will never accept."""
+    verifier = settings.qbo_webhook_verifier.get_secret_value()
+    if not verifier or not settings.qbo_configured:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Webhooks are not set up.")
+    body = await request.body()
+    if len(body) > webhooks.MAX_BODY:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Too large.")
+    if not webhooks.signature_ok(body, request.headers.get("intuit-signature"), verifier):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Bad signature.")
+    realms = webhooks.changed_realms(body)
+    tenants = await run_in_threadpool(_request_syncs, engine, realm_index, realms)
+    oauth = get_oauth(settings, http)
+    for tenant_id in tenants:
+        background.add_task(run_sync, engine, tenant_id, cipher, oauth, http)
+    return {"companies": len(tenants)}
+
+
+def _request_syncs(engine: Engine, realm_index: RealmIndex, realms: set[str]) -> list[UUID]:
+    tenants = []
+    for realm in sorted(realms):
+        with no_tenant_transaction(engine) as conn:
+            tenant_id = conn.execute(
+                text("SELECT tenant_id_for_realm(:r)"), {"r": realm_index.digest(realm)}
+            ).scalar_one_or_none()
+        if tenant_id is not None:  # not ours (any more): ignore
+            sync.request_sync(engine, tenant_id)
+            tenants.append(tenant_id)
+    return tenants
+
+
+def run_sync(
+    engine: Engine,
+    tenant_id: UUID,
+    cipher: TenantCipher,
+    oauth: IntuitOAuth,
+    http: httpx.Client,
+) -> None:
+    """One change sync. Never raises: problems are saved in sync_state and logged."""
+    try:
+        client = importer.open_client(engine, cipher, oauth, http, tenant_id)
+        sync.sync_changes(engine, tenant_id, client)
+    except importer.ImportBusy:
+        return  # the run in progress sees the request and goes round again
+    except Exception as exc:
+        log.warning("quickbooks.sync.failed", extra={"error": type(exc).__name__})

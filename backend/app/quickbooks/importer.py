@@ -15,10 +15,10 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 from uuid import UUID
@@ -38,6 +38,7 @@ log = get_logger("parttrail.quickbooks.import")
 
 BATCH_SIZE = 500
 ERROR_MAX = 300
+CHANGES = "changes"  # the sync_state row that holds the change-sync watermark
 
 
 class ImportBusy(Exception):
@@ -250,27 +251,93 @@ def import_all(
     entities: tuple[Entity, ...] = EVERYTHING,
     batch_size: int = BATCH_SIZE,
 ) -> list[EntityResult]:
-    results = []
     with import_lock(engine, tenant_id):
-        with tenant_transaction(engine, tenant_id) as conn:
-            home_currency = conn.execute(
-                text("SELECT home_currency FROM tenants WHERE id = :t"), {"t": tenant_id}
-            ).scalar_one()
-        for entity in entities:
-            run = _Run(engine, tenant_id, entity, batch_size, home_currency)
-            try:
-                result = run.go(client)
-            except Exception as exc:
-                _record(engine, tenant_id, entity.key, error=_describe(exc))
-                log.warning(
-                    "quickbooks.import.failed",
-                    extra={"entity": entity.key, "error": type(exc).__name__},
-                )
-                raise
-            _record(engine, tenant_id, entity.key, count=result.fetched - result.skipped)
-            log.info("quickbooks.import.done", extra=vars(result))
-            results.append(result)
+        return import_locked(engine, tenant_id, client, entities=entities, batch_size=batch_size)
+
+
+def import_locked(
+    engine: Engine,
+    tenant_id: UUID,
+    client: QboClient,
+    *,
+    entities: tuple[Entity, ...] = EVERYTHING,
+    batch_size: int = BATCH_SIZE,
+) -> list[EntityResult]:
+    """The full import, for a caller that already holds the import lock."""
+    started = datetime.now(UTC)
+    home_currency = _home_currency(engine, tenant_id)
+    results = []
+    for entity in entities:
+        records = client.query_all(entity.qbo_name, include_inactive=not entity.is_transaction)
+        result = _run(engine, tenant_id, entity, records, home_currency, batch_size, full=True)
+        _record(engine, tenant_id, entity.key, count=result.fetched - result.skipped)
+        results.append(result)
+    if entities == EVERYTHING:
+        # Changes made in QuickBooks from now on are picked up by the change sync.
+        set_watermark(engine, tenant_id, started)
     return results
+
+
+def apply_changes(
+    engine: Engine,
+    tenant_id: UUID,
+    changed: dict[str, list[dict[str, Any]]],
+) -> list[EntityResult]:
+    """Apply records QuickBooks reported as changed (created, updated or deleted)."""
+    home_currency = _home_currency(engine, tenant_id)
+    results = []
+    for entity in EVERYTHING:  # names and parts first, so new transactions can link to them
+        records = changed.get(entity.qbo_name) or []
+        if records:
+            results.append(
+                _run(engine, tenant_id, entity, records, home_currency, BATCH_SIZE, full=False)
+            )
+    return results
+
+
+def _run(
+    engine: Engine,
+    tenant_id: UUID,
+    entity: Entity,
+    records: Iterable[Any],
+    home_currency: str,
+    batch_size: int,
+    *,
+    full: bool,
+) -> EntityResult:
+    run = _Run(engine, tenant_id, entity, batch_size, home_currency)
+    try:
+        result = run.go(records, full=full)
+    except Exception as exc:
+        _record(engine, tenant_id, entity.key, error=describe(exc))
+        log.warning(
+            "quickbooks.import.failed",
+            extra={"entity": entity.key, "error": type(exc).__name__},
+        )
+        raise
+    log.info("quickbooks.import.done", extra={**vars(result), "full": full})
+    return result
+
+
+def _home_currency(engine: Engine, tenant_id: UUID) -> str:
+    with tenant_transaction(engine, tenant_id) as conn:
+        currency: str = conn.execute(
+            text("SELECT home_currency FROM tenants WHERE id = :t"), {"t": tenant_id}
+        ).scalar_one()
+    return currency
+
+
+def set_watermark(engine: Engine, tenant_id: UUID, moment: datetime) -> None:
+    """Remember the time up to which this company's data is known to be current."""
+    with tenant_transaction(engine, tenant_id) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO sync_state (tenant_id, entity, last_change_sync_at) "
+                "VALUES (:t, :e, :m) ON CONFLICT (tenant_id, entity) DO UPDATE SET "
+                "last_change_sync_at = :m, last_error = NULL, updated_at = now()"
+            ),
+            {"t": tenant_id, "e": CHANGES, "m": moment},
+        )
 
 
 @dataclass
@@ -285,21 +352,24 @@ class _Run:
     updated: int = 0
     skipped: int = 0
     seen: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
     batch: list[mapping.Row] = field(default_factory=list)
     lookups: dict[str, dict[str, UUID]] = field(default_factory=dict)
 
-    def go(self, client: QboClient) -> EntityResult:
+    def go(self, records: Iterable[Any], *, full: bool) -> EntityResult:
         entity = self.entity
         for table in {ref.table for ref in entity.refs} | ({"items"} if entity.lines else set()):
             self.lookups[table] = self._lookup(table)
-        # Inactive names are hidden unless asked for; transactions have no such flag.
-        records = client.query_all(entity.qbo_name, include_inactive=not entity.is_transaction)
         for record in records:
             self.fetched += 1
             if not isinstance(record, dict):
                 self.skipped += 1
                 continue
-            if qbo_id := mapping.text_value(record.get("Id"), mapping.SHORT_MAX):
+            qbo_id = mapping.text_value(record.get("Id"), mapping.SHORT_MAX)
+            if qbo_id and record.get("status") == "Deleted":  # only change sync reports these
+                self.deleted.append(qbo_id)
+                continue
+            if qbo_id:
                 self.seen.append(qbo_id)  # even if skipped below: never delete what we can't read
             row = entity.to_row(record)
             if row is None:
@@ -310,7 +380,9 @@ class _Run:
                 self._flush()
         if self.batch:
             self._flush()
-        removed = self._reconcile() if entity.is_transaction else 0
+        removed = self._delete() if self.deleted else 0
+        if full and entity.is_transaction:
+            removed += self._reconcile()
         return EntityResult(
             entity.key, self.fetched, self.inserted, self.updated, self.skipped, removed
         )
@@ -356,6 +428,24 @@ class _Run:
                     conn.execute(text(insert), [self._line(document_id, x) for x in lines])
         self.batch.clear()
 
+    def _delete(self) -> int:
+        """Transactions deleted in QuickBooks go; names cannot be deleted there, only merged
+        away or hidden, and old documents still point at them, so they are made inactive."""
+        entity = self.entity
+        with tenant_transaction(self.engine, self.tenant_id) as conn:
+            if entity.is_transaction:
+                sql = (
+                    f"DELETE FROM {entity.table} WHERE {entity.kind_column} = :kind "  # noqa: S608
+                    "AND qbo_id = ANY(:ids)"
+                )
+            else:
+                sql = (
+                    f"UPDATE {entity.table} SET active = false, updated_at = now() "  # noqa: S608
+                    "WHERE qbo_id = ANY(:ids) AND active"
+                )
+            result = conn.execute(text(sql), {"kind": entity.kind, "ids": self.deleted})
+        return int(result.rowcount)
+
     def _reconcile(self) -> int:
         if self.fetched == 0:
             # An empty answer is more likely a QuickBooks hiccup than every record deleted.
@@ -368,7 +458,7 @@ class _Run:
         return int(result.rowcount)
 
 
-def _describe(exc: Exception) -> str:
+def describe(exc: Exception) -> str:
     if isinstance(exc, QboApiError):
         return f"QuickBooks error {exc.status}: {exc.message}"[:ERROR_MAX]
     if isinstance(exc, qbo.NeedsReconnect):

@@ -13,6 +13,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -106,6 +107,33 @@ class QboClient:
             if isinstance(value, list):
                 return value
         return []
+
+    def changes(self, entities: list[str], since: datetime) -> dict[str, list[dict[str, Any]]]:
+        """Records of these types changed since a moment (change data capture, CDC).
+
+        Returns full records, and {"status": "Deleted", "Id": ...} for deleted ones. QuickBooks
+        keeps 30 days of changes and returns at most 1,000 records per call.
+        """
+        for entity in entities:
+            if not _ENTITY_RE.match(entity):
+                raise ValueError(f"not a QuickBooks entity name: {entity!r}")
+        if since.tzinfo is None:
+            raise ValueError("since must include a time zone")
+        body = self._get(
+            "/cdc",
+            {"entities": ",".join(entities), "changedSince": since.isoformat(timespec="seconds")},
+        )
+        found: dict[str, list[dict[str, Any]]] = {}
+        blocks = body.get("CDCResponse")
+        for block in blocks if isinstance(blocks, list) else []:
+            responses = block.get("QueryResponse") if isinstance(block, dict) else None
+            for response in responses if isinstance(responses, list) else []:
+                if not isinstance(response, dict):
+                    continue
+                for name, records in response.items():
+                    if isinstance(records, list):
+                        found.setdefault(name, []).extend(r for r in records if isinstance(r, dict))
+        return found
 
     def query_all(self, entity: str, *, include_inactive: bool = False) -> Iterator[dict[str, Any]]:
         """Every record of an entity type, page by page.

@@ -502,4 +502,4 @@ def test_unexpected_failure_is_recorded(company: Company, engine: Engine) -> Non
 
 
 def test_other_failures_are_described_plainly() -> None:
-    assert importer._describe(ValueError("secret detail")) == "Import stopped (ValueError)."
+    assert importer.describe(ValueError("secret detail")) == "Import stopped (ValueError)."

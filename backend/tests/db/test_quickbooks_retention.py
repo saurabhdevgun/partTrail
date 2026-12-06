@@ -117,7 +117,12 @@ def test_owner_can_delete_the_data_now(owner: SignedIn, company: Company, engine
             text("SELECT details FROM audit_log WHERE action = 'quickbooks_data_deleted'")
         ).scalar_one()
     assert details["reason"] == "owner_request"
-    assert owner.client.get(f"{BASE}/import").json() == {"running": False, "entities": []}
+    assert owner.client.get(f"{BASE}/import").json() == {
+        "running": False,
+        "synced_up_to": None,
+        "sync_error": None,
+        "entities": [],
+    }
 
 
 def test_deleting_needs_the_company_address_typed(owner: SignedIn) -> None:

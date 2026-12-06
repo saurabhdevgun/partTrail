@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -25,6 +26,12 @@ _QUERY = re.compile(
     r"SELECT \* FROM (?P<entity>\w+)(?P<all> WHERE Active IN \(true, false\))?"
     r" STARTPOSITION (?P<start>\d+) MAXRESULTS (?P<max>\d+)$"
 )
+
+
+def _updated(record: dict[str, Any]) -> datetime:
+    """When a fake record last changed; records from the initial setup count as long ago."""
+    stamp = record.get("MetaData", {}).get("LastUpdatedTime")
+    return datetime.fromisoformat(stamp) if stamp else datetime(2000, 1, 1, tzinfo=UTC)
 
 
 def _json(status: int, body: Any = None) -> httpx.Response:
@@ -50,6 +57,7 @@ class FakeIntuit:
         self.api_script: list[httpx.Response | Exception] = []  # next API answers, in order
         self.token_endpoint_down = False
         self.realm = ""  # convenience: the company a test set up
+        self.cdc_since: list[datetime] = []  # changedSince of every change-sync call
 
     # -- setup --------------------------------------------------------------------------------
 
@@ -60,6 +68,19 @@ class FakeIntuit:
             "CompanyName": name,
             "records": {k: list(v) for k, v in (records or {}).items()},
         }
+
+    def change(self, realm: str, entity: str, record: dict[str, Any]) -> None:
+        """Create or update a record now, as a QuickBooks user would."""
+        stamped = {**record, "MetaData": {"LastUpdatedTime": datetime.now(UTC).isoformat()}}
+        records = self.companies[realm]["records"].setdefault(entity, [])
+        records[:] = [r for r in records if not (isinstance(r, dict) and r["Id"] == record["Id"])]
+        records.append(stamped)
+
+    def delete(self, realm: str, entity: str, qbo_id: str) -> None:
+        records = self.companies[realm]["records"].setdefault(entity, [])
+        records[:] = [r for r in records if not (isinstance(r, dict) and r.get("Id") == qbo_id)]
+        deleted = self.companies[realm].setdefault("deleted", {}).setdefault(entity, [])
+        deleted.append((qbo_id, datetime.now(UTC)))
 
     def issue_code(self, realm: str) -> str:
         code = "code-" + secrets.token_hex(8)
@@ -155,4 +176,29 @@ class FakeIntuit:
             page = records[start - 1 : start - 1 + size]
             body = {"QueryResponse": {found["entity"]: page} if page else {}}
             return _json(200, body)
+        if rest == "cdc":
+            return self._cdc(company, request.url.params)
         return fault(400, "ValidationFault", "Unsupported in fake", "2000")
+
+    def _cdc(self, company: dict[str, Any], params: Any) -> httpx.Response:
+        since = datetime.fromisoformat(params["changedSince"])
+        self.cdc_since.append(since)
+        blocks = []
+        for entity in params["entities"].split(","):
+            changed: list[dict[str, Any]] = [
+                r
+                for r in company["records"].get(entity, [])
+                if isinstance(r, dict) and _updated(r) >= since
+            ]
+            changed += [
+                {
+                    "domain": "QBO",
+                    "status": "Deleted",
+                    "Id": qbo_id,
+                    "MetaData": {"LastUpdatedTime": when.isoformat()},
+                }
+                for qbo_id, when in company.get("deleted", {}).get(entity, [])
+                if when >= since
+            ]
+            blocks.append({entity: changed, "startPosition": 1, "maxResults": len(changed)})
+        return _json(200, {"CDCResponse": [{"QueryResponse": blocks}]})

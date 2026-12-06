@@ -309,6 +309,61 @@ class TestClient:
         assert seen[0].url.host == "quickbooks.api.intuit.com"
 
 
+class TestChanges:
+    def test_changed_and_deleted_records(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        fake.companies[REALM]["records"]["Customer"] = [{"Id": "1", "DisplayName": "Old"}]
+        before = datetime.now(UTC) - timedelta(seconds=1)
+        fake.change(REALM, "Customer", {"Id": "2", "DisplayName": "New"})
+        fake.delete(REALM, "Invoice", "77")
+
+        found = client.changes(["Customer", "Invoice", "Bill"], before)
+
+        assert [c["Id"] for c in found["Customer"]] == ["2"]
+        assert found["Invoice"] == [
+            {
+                "domain": "QBO",
+                "status": "Deleted",
+                "Id": "77",
+                "MetaData": found["Invoice"][0]["MetaData"],
+            }
+        ]
+        assert found["Bill"] == []
+        request = fake.requests[-1]
+        assert request.url.path.endswith("/cdc")
+        assert request.url.params["entities"] == "Customer,Invoice,Bill"
+        assert fake.cdc_since == [before.replace(microsecond=0)]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},
+            {"CDCResponse": "x"},
+            {"CDCResponse": ["x", {"QueryResponse": "x"}]},
+            {"CDCResponse": [{"QueryResponse": ["x", {"Customer": "x", "maxResults": 1}]}]},
+        ],
+    )
+    def test_odd_answers(self, fake: FakeIntuit, oauth: IntuitOAuth, body: object) -> None:
+        client, _, _ = connected(fake, oauth)
+        fake.api_script = [httpx.Response(200, json=body)]
+        assert client.changes(["Customer"], datetime.now(UTC)) == {}
+
+    def test_records_that_are_not_objects_are_dropped(
+        self, fake: FakeIntuit, oauth: IntuitOAuth
+    ) -> None:
+        client, _, _ = connected(fake, oauth)
+        body = {"CDCResponse": [{"QueryResponse": [{"Item": [{"Id": "1"}, "x"]}]}]}
+        fake.api_script = [httpx.Response(200, json=body)]
+        assert client.changes(["Item"], datetime.now(UTC)) == {"Item": [{"Id": "1"}]}
+
+    def test_checks_its_arguments(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        with pytest.raises(ValueError, match="entity"):
+            client.changes(["Customer; DROP"], datetime.now(UTC))
+        with pytest.raises(ValueError, match="time zone"):
+            client.changes(["Customer"], datetime(2026, 12, 1))
+
+
 class TestRateLimiter:
     def test_spaces_calls_evenly(self) -> None:
         now = [0.0]

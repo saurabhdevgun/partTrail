@@ -71,6 +71,9 @@ class Settings(BaseModel):
     qbo_environment: Literal["sandbox", "production"] = "sandbox"
     # Must exactly match a Redirect URI registered with Intuit. Default: <site>/api/...callback
     qbo_redirect_uri: str = ""
+    # Webhooks > Verifier Token in the Intuit developer portal. Without it, webhooks are refused
+    # and the 15-minute change sync alone keeps data current.
+    qbo_webhook_verifier: SecretStr = SecretStr("")
 
     @field_validator("base_domain")
     @classmethod
@@ -189,6 +192,7 @@ class Settings(BaseModel):
             "qbo_client_secret",
             "qbo_environment",
             "qbo_redirect_uri",
+            "qbo_webhook_verifier",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():

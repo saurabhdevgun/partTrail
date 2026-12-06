@@ -20,6 +20,7 @@ import sys
 from dataclasses import dataclass
 from uuid import UUID
 
+import httpx
 from sqlalchemy import Engine, text
 
 from app import audit
@@ -28,7 +29,8 @@ from app.auth.permissions import Role
 from app.core.config import Settings
 from app.db.keystore import DbKeyStore
 from app.db.session import make_engine, no_tenant_transaction, tenant_transaction
-from app.quickbooks import retention
+from app.quickbooks import importer, retention, sync
+from app.quickbooks.oauth import IntuitOAuth
 from app.security import build_audit_signer, build_cipher, reseal_tenant
 
 
@@ -102,6 +104,10 @@ def main(argv: list[str] | None = None) -> int:
     anchor.add_argument("--slug")
     check = sub.add_parser("verify-audit", help="check the audit log was not changed")
     check.add_argument("--slug", required=True)
+    changes = sub.add_parser(
+        "sync-changes", help="fetch what changed in QuickBooks (run every 15 minutes)"
+    )
+    changes.add_argument("--slug")
     sub.add_parser(
         "purge-disconnected",
         help="delete QuickBooks data of companies disconnected over 30 days ago (run daily)",
@@ -155,6 +161,9 @@ def _run(args: argparse.Namespace, settings: Settings, engine: Engine) -> int:
             print(f"{slug}: " + (f"signed up to entry {made.seq}." if made else "log is empty."))
         return 0
 
+    if args.command == "sync-changes":
+        return _sync_changes(settings, engine, args.slug)
+
     if args.command == "purge-disconnected":
         due = retention.due_for_purge(engine)
         for tenant_id, slug in due:
@@ -186,6 +195,53 @@ def _run(args: argparse.Namespace, settings: Settings, engine: Engine) -> int:
             print(f"  - {problem}")
         failed = failed or not report.ok
     return 1 if failed else 0
+
+
+def make_http() -> httpx.Client:
+    return httpx.Client(follow_redirects=False)
+
+
+def _sync_changes(settings: Settings, engine: Engine, slug: str | None) -> int:
+    if not settings.qbo_configured:
+        print("QuickBooks keys are not set; nothing to sync.")
+        return 1
+    cipher = build_cipher(settings)
+    failed = False
+    with make_http() as http:
+        oauth = IntuitOAuth(
+            http,
+            settings.qbo_client_id,
+            settings.qbo_client_secret.get_secret_value(),
+            settings.qbo_callback_url,
+        )
+        for tenant_id, tenant_slug in connected_tenants(engine, slug):
+            try:
+                client = importer.open_client(engine, cipher, oauth, http, tenant_id)
+                result = sync.sync_changes(engine, tenant_id, client)
+            except importer.ImportBusy:
+                print(f"{tenant_slug}: an import or sync is running; skipped.")
+                continue
+            except Exception as exc:
+                # Saved in sync_state for the settings page; one company never stops the rest.
+                print(f"{tenant_slug}: failed ({type(exc).__name__}).")
+                failed = True
+                continue
+            changed = sum(r.fetched for r in result.results)
+            print(f"{tenant_slug}: {result.mode}, {changed} records.")
+    return 1 if failed else 0
+
+
+def connected_tenants(engine: Engine, slug: str | None) -> list[tuple[UUID, str]]:
+    with engine.begin() as conn:  # operator connection: lists every company
+        rows = conn.execute(
+            text(
+                "SELECT t.id, t.slug FROM qbo_connections c JOIN tenants t ON t.id = c.tenant_id "
+                "WHERE c.status = 'connected' AND t.status = 'active' "
+                "AND (CAST(:s AS text) IS NULL OR t.slug = lower(:s)) ORDER BY t.slug"
+            ),
+            {"s": slug},
+        ).all()
+    return [(row.id, row.slug) for row in rows]
 
 
 if __name__ == "__main__":  # pragma: no cover
