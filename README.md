@@ -51,3 +51,11 @@ then open `http://acme-trucks.localhost:5173`.
 ## Status
 
 MVP build in progress. See `docs/plan.md` for the day-by-day plan.
+
+Working now: sign-in with 2-step codes, the QuickBooks connection, import and ongoing sync,
+search, and the Customers and customer screens (invoices filtered by part number).
+
+To try it: after `make migrate`, create a company with the `create-tenant` command above, open the
+invitation link it prints (replace the host with `acme-trucks.localhost:5173`), set a password,
+connect the QuickBooks sandbox in Settings (from Day 12; until then `POST /api/integrations/quickbooks/connect`),
+then run the import.
