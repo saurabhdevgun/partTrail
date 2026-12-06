@@ -57,8 +57,8 @@ def sale_record(
         "Id": qid,
         "DocNumber": f"D-{qid}",
         "TxnDate": ago(days),
-        "TotalAmt": total,
-        "TxnTaxDetail": {"TotalTax": tax},
+        "TotalAmt": float(total),
+        "TxnTaxDetail": {"TotalTax": float(tax)},
         "Line": [],
     }
     if customer:
