@@ -74,8 +74,6 @@ export function GlobalSearch() {
     return () => window.removeEventListener("keydown", focus);
   }, []);
 
-  useEffect(() => setActive(0), [data]);
-
   const go = (hit: Hit | undefined) => {
     if (!hit?.href) return;
     setOpen(false);
@@ -121,6 +119,7 @@ export function GlobalSearch() {
           value={text}
           onInput={(e) => {
             setText((e.target as HTMLInputElement).value);
+            setActive(0);
             setOpen(true);
           }}
           onFocus={() => setOpen(true)}
