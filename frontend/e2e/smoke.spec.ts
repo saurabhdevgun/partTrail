@@ -100,14 +100,20 @@ test.describe("layout", () => {
       await fakeServer(page);
       await page.goto(path);
       await page.waitForLoadState("networkidle");
-      // Name the widest offenders, so a failure says what to fix.
+      // Name the innermost elements wider than the screen, so a failure says what to fix.
       const offenders = await page.evaluate(() => {
-        const width = document.documentElement.clientWidth;
+        const width = Math.min(window.screen.width, document.documentElement.clientWidth);
+        const sticksOut = (el: Element) => el.getBoundingClientRect().right > width + 1;
         return [...document.querySelectorAll("body *")]
-          .filter((el) => el.getBoundingClientRect().right > width + 1)
+          .filter((el) => sticksOut(el) && getComputedStyle(el).position !== "fixed")
           .filter((el) => !el.closest(".overflow-x-auto, .overflow-hidden, .sr-only"))
-          .slice(0, 5)
-          .map((el) => `${el.tagName.toLowerCase()}.${el.className} → ${Math.round(el.getBoundingClientRect().right)}px`);
+          .filter((el) => ![...el.children].some(sticksOut))
+          .slice(0, 8)
+          .map((el) => {
+            const box = el.getBoundingClientRect();
+            const name = typeof el.className === "string" ? el.className : "";
+            return `${el.tagName.toLowerCase()}.${name} "${(el.textContent ?? "").slice(0, 40)}" ${Math.round(box.left)}–${Math.round(box.right)}px`;
+          });
       });
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
