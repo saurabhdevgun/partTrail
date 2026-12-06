@@ -65,7 +65,9 @@ def _with_host(url: URL, db_host: str | None) -> URL:
     if not db_host:
         return url
     host, _, port = db_host.partition(":")
-    return url.set(host=host, port=int(port) if port else None)
+    # A host without a port uses the default port, not the main server's.
+    # (URL.set ignores None, so replace the fields directly.)
+    return url._replace(host=host, port=int(port) if port else None)
 
 
 def company_url(settings: Settings, company: Company) -> URL:

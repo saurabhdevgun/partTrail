@@ -36,6 +36,7 @@ def prod_client() -> TestClient:
         data_key=PROD_KEY,
         kem_seed=PROD_KEM,
         audit_signing_seed=PROD_AUDIT,
+        db_login_key=PROD_AUDIT,
         qbo_client_id="client",
         qbo_client_secret="secret",
     )
@@ -129,7 +130,7 @@ def test_tenant_lookup_refuses_unknown_hosts_on_its_own() -> None:
 
     request = Request({"type": "http", "headers": [(b"host", b"evil.example.com")]})
     with pytest.raises(HTTPException) as caught:
-        get_tenant(request, Settings(environment="test"), engine=None)  # type: ignore[arg-type]
+        get_tenant(request, Settings(environment="test"), directory=None)  # type: ignore[arg-type]
     assert caught.value.status_code == 400
 
 

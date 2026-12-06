@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from uuid import uuid4
 
 import pytest
@@ -34,7 +35,7 @@ def test_passwords_are_derived_per_login_and_never_the_key() -> None:
     a = login_password(SETTINGS, "ptc_0000000000000001")
     assert a == login_password(SETTINGS, "ptc_0000000000000001")
     assert a != login_password(SETTINGS, "ptc_0000000000000002")
-    other = Settings(db_login_key=SETTINGS.db_login_key.get_secret_value()[::-1])
+    other = Settings(db_login_key=base64.urlsafe_b64encode(bytes(range(32))).decode())
     assert a != login_password(other, "ptc_0000000000000001")
     assert len(a) == 43 and "=" not in a and "'" not in a
 

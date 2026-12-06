@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     platform = make_engine(settings)
-    databases = CompanyDatabases(settings, pool_size=1, max_overflow=0)
+    databases = CompanyDatabases(settings)  # a sync holds its lock on one connection
     try:
         return _run(args, settings, Directory(platform), databases)
     finally:
