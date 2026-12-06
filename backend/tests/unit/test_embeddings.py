@@ -109,7 +109,7 @@ class TestDecision:
         assert d.kind == "injection"
 
     def test_too_far_from_any_blocked_example(self) -> None:
-        assert not decide({"off_topic": (0.5, "a"), "allowed": (0.1, "c")}).blocked
+        assert not decide({"off_topic": (0.5, "a"), "allowed": (0.4, "c")}).blocked
 
     def test_too_close_to_an_allowed_example(self) -> None:
         d = decide({"off_topic": (0.8, "a"), "allowed": (0.78, "c")})
