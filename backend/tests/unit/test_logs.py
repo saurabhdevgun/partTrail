@@ -137,6 +137,11 @@ class TestFields:
             "t": 1.5,
         }
 
+    @pytest.mark.parametrize("plain", [None, 7, 2.5, False])
+    def test_plain_values_on_their_own_pass_through(self, plain: object) -> None:
+        assert R.value(plain) == plain
+        assert R.value([plain]) == [plain]
+
     def test_other_objects_are_turned_into_masked_text(self) -> None:
         class Thing:
             def __str__(self) -> str:
