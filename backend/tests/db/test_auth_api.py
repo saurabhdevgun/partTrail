@@ -385,6 +385,20 @@ def test_cli_creates_company_and_prints_owner_link(
         provisioning.drop_database(settings, made.db_name)
 
 
+def test_cli_reports_a_failed_migration(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PARTTRAIL_DATABASE_URL", DB_URL)
+    monkeypatch.setattr(
+        provisioning,
+        "migrate_all",
+        lambda *_a, **_k: provisioning.MigrationReport(["early-co"], "broken-co"),
+    )
+    assert cli_main(["migrate"]) == 1
+    out = capsys.readouterr().out
+    assert "early-co: up to date." in out and "broken-co: FAILED" in out
+
+
 def test_migrations_stop_at_the_first_failing_company(
     settings: Settings, tenant_a: SeededTenant, tenant_b: SeededTenant
 ) -> None:

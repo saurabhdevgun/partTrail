@@ -381,3 +381,11 @@ def test_job_checks_each_company_is_connected(owner: SignedIn, company: Company)
     assert cli.connected(company.engine, company.tenant_id) is True
     owner.client.post(f"{BASE}/disconnect", headers=owner.headers)
     assert cli.connected(company.engine, company.tenant_id) is False
+
+
+@pytest.mark.usefixtures("cli_env")
+def test_job_skips_companies_without_quickbooks(
+    company: Company, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["sync-changes", "--slug", company.slug]) == 0
+    assert capsys.readouterr().out == ""

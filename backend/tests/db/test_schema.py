@@ -313,6 +313,20 @@ class TestCreatingCompanies:
             ).scalar_one()
         assert (count, login) == (0, 0)
 
+    def test_a_failed_database_creation_leaves_no_login_behind(
+        self, engine: Engine, settings: Settings, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(provisioning.secrets, "token_hex", lambda _n: "00000000deadbeef")
+        broken = settings.model_copy(update={"company_template_db": "no_such_template"})
+        with pytest.raises(DBAPIError, match="no_such_template"):
+            provisioning.create_company(broken, f"nt-{uuid.uuid4().hex[:6]}", "X", "CA", "o@x.t")
+        with engine.connect() as conn:
+            left = conn.execute(
+                text("SELECT count(*) FROM pg_roles WHERE rolname = 'ptc_00000000deadbeef'")
+            ).scalar_one()
+        assert left == 0
+        assert not provisioning.database_exists(settings, "ptc_00000000deadbeef")
+
 
 def _remove(
     settings: Settings, databases: CompanyDatabases, platform: Engine, company: Company
@@ -364,6 +378,17 @@ class TestDirectory:
         assert found is not None and found.id == tenant_a.id
         directory.release_realm(tenant_a.id)
         assert directory.company_for_realm(realm) is None
+
+    def test_the_cache_cannot_grow_without_limit(
+        self, engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app import companies
+
+        monkeypatch.setattr(companies, "CACHE_LIMIT", 2)
+        cached = Directory(engine)
+        for slug in ("nope-1", "nope-2", "nope-3"):
+            assert cached.by_slug(slug) is None
+        assert list(cached._cache) == ["nope-3"]
 
     def test_lookups_are_cached_briefly(self, engine: Engine, tenant_a: SeededTenant) -> None:
         now = [0.0]

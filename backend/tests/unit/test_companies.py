@@ -114,3 +114,18 @@ class TestPools:
         now[0] = SWEEP_EVERY + 1
         dbs.engine(company("ptc_000000000000000b"))
         assert swept == [1]
+
+
+def test_only_plain_names_reach_sql() -> None:
+    from app import provisioning
+
+    assert provisioning._quote_ident("ptc_00ff") == '"ptc_00ff"'
+    for bad in ('x"; drop', "Upper", "a b"):
+        with pytest.raises(ValueError, match="unsafe identifier"):
+            provisioning._quote_ident(bad)
+
+
+def test_no_template_configured_means_nothing_to_prepare() -> None:
+    from app import provisioning
+
+    assert provisioning.ensure_template(Settings(company_template_db="")) is False
