@@ -19,6 +19,7 @@ from app.auth.service import MfaState, SessionInfo, load_session
 from app.core import tokens
 from app.core.config import Environment, Settings
 from app.core.keyring import TenantCipher
+from app.core.logs import user_var
 from app.db.session import no_tenant_transaction, tenant_transaction
 from app.tenancy import UnknownHostError, parse_host
 
@@ -172,6 +173,8 @@ def _load(request: Request, tenant: Tenant, settings: Settings, engine: Engine) 
         session = load_session(conn, settings, token)
     if session is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Your session has ended. Please sign in.")
+    user_var.set(str(session.user_id))
+    request.state.user_id = str(session.user_id)
     if request.method in UNSAFE_METHODS:
         sent = request.headers.get(CSRF_HEADER, "")
         if not sent or not hmac.compare_digest(tokens.token_hash(sent), session.csrf_hash):

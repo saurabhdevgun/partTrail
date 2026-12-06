@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from app.core.logs import get_logger
+
 BASE_URLS = {
     "sandbox": "https://sandbox-quickbooks.api.intuit.com",
     "production": "https://quickbooks.api.intuit.com",
@@ -25,6 +27,8 @@ MINOR_VERSION = "75"
 PAGE_SIZE = 1000  # Intuit's maximum per query
 TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 _ENTITY_RE = re.compile(r"^[A-Za-z]+$")
+
+log = get_logger("parttrail.quickbooks")
 
 # A token provider returns a valid access token. force=True means "refresh it now".
 TokenProvider = Callable[[bool], str]
@@ -125,6 +129,7 @@ class QboClient:
         for attempt in range(1, self._max_attempts + 1):
             self._limiter.wait()
             self.calls["read"] += 1
+            started = time.perf_counter()
             try:
                 response = self._http.get(
                     self._base + path,
@@ -133,10 +138,21 @@ class QboClient:
                     timeout=TIMEOUT,
                 )
             except httpx.HTTPError as exc:
+                log.warning("quickbooks.unreachable", extra={"path": path, "attempt": attempt})
                 if attempt == self._max_attempts:
                     raise QboApiError(0, "Could not reach QuickBooks.") from exc
                 self._sleep(_backoff(attempt))
                 continue
+            log.info(
+                "quickbooks.call",
+                extra={
+                    "path": path,
+                    "status": response.status_code,
+                    "attempt": attempt,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "intuit_tid": response.headers.get("intuit_tid"),
+                },
+            )
 
             if response.status_code == 200:
                 data = response.json()

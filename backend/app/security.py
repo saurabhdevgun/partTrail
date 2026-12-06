@@ -6,11 +6,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy import Connection, text
 
 from app.core.config import Settings
 from app.core.crypto import Sealer
 from app.core.keyring import TenantCipher
+from app.core.logs import Redactor
 from app.core.pqc import AuditSigner, KeyWrapper, LocalRootKey
 from app.db.keystore import DbKeyStore
 
@@ -21,6 +24,14 @@ def build_cipher(settings: Settings) -> TenantCipher:
     return TenantCipher(
         KeyWrapper(root, settings.kem_seed_bytes), legacy=Sealer(settings.data_key_bytes)
     )
+
+
+def build_log_redactor(settings: Settings) -> Redactor:
+    """Masking for server logs. Its pseudonym key is derived from the root key, never equal."""
+    key = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=b"parttrail/log-pseudonyms"
+    ).derive(settings.data_key_bytes)
+    return Redactor(key)
 
 
 def build_audit_signer(settings: Settings) -> AuditSigner:

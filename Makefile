@@ -11,7 +11,7 @@ migrate:          ## Apply database migrations
 	cd backend && .venv/bin/alembic upgrade head
 
 api:              ## Run the API on http://localhost:8000
-	cd backend && .venv/bin/uvicorn app.main:create_app --factory --reload
+	cd backend && .venv/bin/uvicorn app.main:create_app --factory --reload --no-access-log
 
 web:              ## Run the web app on http://localhost:5173
 	cd frontend && npm run dev

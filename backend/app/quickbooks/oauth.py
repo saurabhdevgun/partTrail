@@ -9,6 +9,10 @@ from urllib.parse import urlencode
 
 import httpx
 
+from app.core.logs import get_logger
+
+log = get_logger("parttrail.intuit")
+
 AUTHORIZE_URL = "https://appcenter.intuit.com/connect/oauth2"
 TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"  # noqa: S105 - a URL
 REVOKE_URL = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke"
@@ -92,7 +96,12 @@ class IntuitOAuth:
                 **kwargs,
             )
         except httpx.HTTPError as exc:
+            log.warning("intuit.unreachable", extra={"endpoint": url.rsplit("/", 1)[-1]})
             raise IntuitUnavailable("could not reach Intuit") from exc
+        log.info(
+            "intuit.oauth",
+            extra={"endpoint": url.rsplit("/", 1)[-1], "status": response.status_code},
+        )
         if response.status_code >= 500:
             raise IntuitUnavailable(f"Intuit answered {response.status_code}")
         if response.status_code >= 400:

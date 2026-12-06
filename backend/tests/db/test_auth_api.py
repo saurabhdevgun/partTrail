@@ -373,3 +373,28 @@ def test_cli_creates_company_and_prints_owner_link(
     )
     out = capsys.readouterr().out
     assert f"http://{slug}.localhost:5173/accept-invite#token=" in out
+
+
+def test_sign_in_is_logged_without_personal_data(company: Company) -> None:
+    import io
+    import json
+    import logging
+
+    buffer = io.StringIO()
+    handler = next(h for h in logging.getLogger().handlers if h.get_name() == "parttrail")
+    handler.setStream(buffer)  # type: ignore[attr-defined]
+    company.client.post(
+        "/api/auth/login", json={"email": company.owner_email, "password": "wrong password!"}
+    )
+    owner_with_2fa(company)
+    out = buffer.getvalue()
+    events = [json.loads(x) for x in out.splitlines() if x.strip()]
+    names = [e["event"] for e in events]
+    assert "audit.login_failed" in names
+    assert "audit.2fa_enabled" in names
+    assert "http.request" in names
+    assert company.owner_email not in out
+    assert PASSWORD not in out
+    assert "wrong password!" not in out
+    signed_in = [e for e in events if e["event"] == "http.request" and e.get("user")]
+    assert signed_in  # requests made while signed in name the user (by id)

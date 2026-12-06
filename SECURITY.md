@@ -12,6 +12,8 @@ PartTrail holds its customers' financial data, so security rules apply from the 
 5. Every response carries security headers (see `backend/app/core/security_headers.py`).
 6. The AI assistant only runs read-only, validated SQL limited to the user's tenant and role.
 7. Production refuses to start with unsafe settings (see `backend/app/core/config.py`).
+9. Server logs mask cards, government IDs, phones, secrets and addresses, and pseudonymise
+   emails and names before writing (see `docs/adr/0005-logging.md`).
 8. The audit log is a per-company hash chain with ML-DSA-65 + Ed25519 signed checkpoints;
    `python -m app.cli verify-audit --slug <company>` checks it.
 

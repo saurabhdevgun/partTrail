@@ -15,8 +15,11 @@ from app.auth.permissions import ROLES_REQUIRING_2FA, Role
 from app.core import passwords, tokens, totp
 from app.core.config import Settings
 from app.core.keyring import TenantCipher
+from app.core.logs import get_logger
 from app.db.keystore import DbKeyStore
 from app.security import totp_context
+
+audit_log = get_logger("parttrail.audit")
 
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT = timedelta(minutes=15)
@@ -78,6 +81,17 @@ def audit(
     ip: str | None = None,
     details: dict[str, Any] | None = None,
 ) -> None:
+    audit_log.info(
+        f"audit.{action}",
+        extra={
+            "tenant_id": str(tenant_id),
+            "actor": str(actor) if actor else None,
+            "entity": entity,
+            "entity_id": entity_id,
+            "ip": ip,
+            "details": details or {},
+        },
+    )
     conn.execute(
         text(
             "INSERT INTO audit_log (tenant_id, actor_user_id, action, entity, entity_id, ip, "

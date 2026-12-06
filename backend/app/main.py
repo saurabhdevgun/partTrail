@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -15,13 +18,16 @@ from app.api import auth as auth_api
 from app.api import quickbooks as quickbooks_api
 from app.api import users as users_api
 from app.core.config import Settings, get_settings
+from app.core.logs import get_logger, request_id_var, setup_logging, tenant_var, user_var
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.db.session import make_engine
-from app.security import build_audit_signer, build_cipher
+from app.security import build_audit_signer, build_cipher, build_log_redactor
 from app.tenancy import UnknownHostError, parse_host
 
 # Load balancers and uptime checks call these by IP address, so they skip the host check.
 HOST_CHECK_EXEMPT = frozenset({"/api/health"})
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+log = get_logger("parttrail.http")
 
 
 class HealthResponse(BaseModel):
@@ -36,6 +42,7 @@ class VersionResponse(BaseModel):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    setup_logging(settings.log_level, build_log_redactor(settings))
     # API docs are useful in development but leak the API surface in production.
     docs = not settings.is_production
 
@@ -69,6 +76,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except UnknownHostError:
                 return JSONResponse({"detail": "Unknown host."}, status_code=400)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def request_log(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """One log line per request, all lines tied together by a request id.
+
+        Only the path is logged: query strings can hold one-time codes, and bodies hold
+        passwords and customer data.
+        """
+        incoming = request.headers.get("x-request-id", "")
+        request_id = incoming if REQUEST_ID_RE.match(incoming) else uuid.uuid4().hex[:16]
+        try:
+            slug = parse_host(request.headers.get("host", ""), settings.base_domain).slug
+        except UnknownHostError:
+            slug = None
+        tokens = (request_id_var.set(request_id), tenant_var.set(slug), user_var.set(None))
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("http.error", extra={"method": request.method, "path": request.url.path})
+            response = JSONResponse(
+                {"detail": "Something went wrong. Please try again.", "request_id": request_id},
+                status_code=500,
+            )
+        response.headers["X-Request-ID"] = request_id
+        # The route runs in its own task, so it hands the user back through request.state.
+        user_var.set(getattr(request.state, "user_id", None))
+        log.info(
+            "http.request",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+            },
+        )
+        request_id_var.reset(tokens[0])
+        tenant_var.reset(tokens[1])
+        user_var.reset(tokens[2])
+        return response
 
     if settings.allowed_origins:
         app.add_middleware(
