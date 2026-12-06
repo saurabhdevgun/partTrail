@@ -14,6 +14,10 @@ dependencies = [
     "httpx>=0.28",
     "opentelemetry-sdk>=1.30",
     "opentelemetry-exporter-otlp-proto-http>=1.30",
+    # The local embedding model for the question filter (app/ai/embeddings.py).
+    "onnxruntime>=1.20",
+    "tokenizers>=0.21",
+    "numpy>=2.0",
 ]
 
 [project.optional-dependencies]
@@ -65,6 +69,10 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 # types is a bound parameter (see the module docstrings).
 "app/search/**" = ["S608"]
 "app/reports/**" = ["S608"]
+
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
 
 [tool.mypy]
 python_version = "3.12"

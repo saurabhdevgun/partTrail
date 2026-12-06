@@ -33,6 +33,8 @@ jobs:
     env:
       PARTTRAIL_ENVIRONMENT: test
       PARTTRAIL_DATABASE_URL: postgresql+psycopg://parttrail:parttrail@localhost:5432/parttrail_test
+      # The question filter's local model, fetched once and cached (pinned, checksummed).
+      PARTTRAIL_EMBEDDING_MODEL_DIR: ${{ github.workspace }}/.models/minilm
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -40,6 +42,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv pip install --system -e ".[dev]"
+      - uses: actions/cache@v4
+        with:
+          path: .models/minilm
+          key: minilm-1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+      - run: python -m app.cli download-model --to "$PARTTRAIL_EMBEDDING_MODEL_DIR"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy

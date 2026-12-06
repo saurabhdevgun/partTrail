@@ -24,7 +24,8 @@ Needs Python 3.12+, Node 22+ and Docker.
 ```bash
 cp .env.example .env
 make setup      # install dependencies
-make db         # start Postgres
+make db         # start Postgres (with pgvector)
+make models     # the question filter's local model, once (about 90 MB)
 make migrate    # platform database, company template, every company
 make api        # API on http://localhost:8000
 make web        # web app on http://localhost:5173

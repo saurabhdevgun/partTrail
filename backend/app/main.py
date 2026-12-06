@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request, Response
@@ -14,7 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.ai.embeddings import MiniLM
 from app.ai.gateway import Gateway
+from app.ai.question_filter import QuestionFilter
 from app.ai.tracing import make_provider
 from app.api import ai as ai_api
 from app.api import auth as auth_api
@@ -87,6 +90,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Model providers get their own client: separate connection pool and timeouts.
     app.state.ai_http = httpx.Client(follow_redirects=False)
     app.state.tracer_provider = make_provider(settings.phoenix_endpoint)
+    app.state.question_filter = (
+        QuestionFilter(app.state.platform_engine, MiniLM(Path(settings.embedding_model_dir)))
+        if settings.embedding_model_dir
+        else None
+    )
     app.state.ai = Gateway(
         app.state.cipher,
         settings,

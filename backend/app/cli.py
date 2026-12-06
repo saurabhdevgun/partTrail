@@ -1,6 +1,8 @@
 """Operator commands.
 
     python -m app.cli migrate                   # platform, template, then every company
+    python -m app.cli download-model --to DIR   # the local embedding model (build time)
+    python -m app.cli load-question-examples    # refresh the question filter's examples
     python -m app.cli create-company --slug acme-trucks --name "Acme Trucks" \\
         --country CA --owner-email owner@acmetrucks.ca [--feature early_updates]
     python -m app.cli generate-secrets          # fresh production keys, printed once
@@ -21,12 +23,14 @@ import base64
 import os
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import UUID
 
 import httpx
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, create_engine, pool, text
 
 from app import audit, provisioning
+from app.ai import embeddings, question_filter
 from app.auth import service
 from app.companies import Company, CompanyDatabases, Directory
 from app.core.config import Settings
@@ -75,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("migrate", help="update the platform, the template and every company")
     sub.add_parser("reset-logins", help="re-derive every company login after a key change")
+    model = sub.add_parser("download-model", help="fetch and check the local embedding model")
+    model.add_argument("--to", required=True, help="folder for the model files")
+    sub.add_parser("load-question-examples", help="embed and store the question filter's examples")
     create = sub.add_parser(
         "create-company", help="create a company with its own database and invite its owner"
     )
@@ -103,6 +110,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "generate-secrets":
         print(generate_secrets())
+        return 0
+
+    if args.command == "download-model":
+        with make_http() as http:
+            fetched = embeddings.download(Path(args.to), http)
+        print(f"Model ready in {args.to} ({', '.join(fetched) or 'already there'}).")
         return 0
 
     settings = Settings.from_env()
@@ -135,7 +148,10 @@ def _run(
         if migrated.failed:
             print(f"{migrated.failed}: FAILED. Later companies were not updated.")
             return 1
-        return 0
+        return _load_examples(settings)
+
+    if args.command == "load-question-examples":
+        return _load_examples(settings)
 
     if args.command == "reset-logins":
         for company in directory.companies(include_suspended=True):
@@ -221,6 +237,25 @@ def _run(
             print(f"  - {problem}")
         failed = failed or not report.ok
     return 1 if failed else 0
+
+
+def _load_examples(settings: Settings) -> int:
+    if not settings.embedding_model_dir:
+        print("No embedding model set (PARTTRAIL_EMBEDDING_MODEL_DIR): question filter off.")
+        return 0
+    admin = make_engine_for(settings.admin_url)
+    try:
+        count = question_filter.load_examples(
+            admin, embeddings.MiniLM(Path(settings.embedding_model_dir))
+        )
+    finally:
+        admin.dispose()
+    print(f"Question filter: {count} example questions loaded.")
+    return 0
+
+
+def make_engine_for(url: str) -> Engine:
+    return create_engine(url, poolclass=pool.NullPool)
 
 
 def make_http() -> httpx.Client:

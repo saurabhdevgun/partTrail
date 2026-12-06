@@ -26,3 +26,6 @@ test-results/
 .DS_Store
 .idea/
 .vscode/
+
+# Local AI model files (python -m app.cli download-model)
+.models/

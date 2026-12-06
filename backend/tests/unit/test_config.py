@@ -22,6 +22,7 @@ def prod(**overrides: object) -> Settings:
         "kem_seed": PROD_KEM,
         "audit_signing_seed": PROD_AUDIT,
         "db_login_key": PROD_LOGINS,
+        "embedding_model_dir": "/models/minilm",
         "qbo_client_id": "client",
         "qbo_client_secret": "secret",
     }
@@ -127,6 +128,10 @@ class TestProductionSafety:
         defaults = Settings()
         with pytest.raises(ValidationError, match=env):
             prod(**{field: getattr(defaults, field).get_secret_value()})
+
+    def test_production_needs_the_question_filter_model(self) -> None:
+        with pytest.raises(ValidationError, match="PARTTRAIL_EMBEDDING_MODEL_DIR"):
+            prod(embedding_model_dir="")
 
     def test_production_refuses_localhost(self) -> None:
         with pytest.raises(ValidationError, match="localhost"):

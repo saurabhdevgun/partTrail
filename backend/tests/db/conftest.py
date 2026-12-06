@@ -25,6 +25,8 @@ from alembic.config import Config  # noqa: E402
 from sqlalchemy import Engine, create_engine, pool, text  # noqa: E402
 
 from app import provisioning  # noqa: E402
+from app.ai.embeddings import MiniLM  # noqa: E402
+from app.ai.question_filter import QuestionFilter, load_examples  # noqa: E402
 from app.companies import Company, CompanyDatabases, Directory, admin_url  # noqa: E402
 from app.core.config import Settings  # noqa: E402
 from app.db.session import tenant_transaction  # noqa: E402
@@ -289,6 +291,25 @@ def tenant_a(settings: Settings, databases: CompanyDatabases) -> SeededTenant:
 @pytest.fixture(scope="session")
 def tenant_b(settings: Settings, databases: CompanyDatabases) -> SeededTenant:
     return seed_tenant(settings, databases, "Bolt Parts")
+
+
+MODEL_DIR = os.environ.get("PARTTRAIL_EMBEDDING_MODEL_DIR", "")
+
+
+@pytest.fixture(scope="session")
+def minilm() -> MiniLM:
+    """The real local embedding model. CI downloads it; locally, run download-model first."""
+    if not MODEL_DIR:
+        if IN_CI:
+            pytest.fail("PARTTRAIL_EMBEDDING_MODEL_DIR must be set in CI")
+        pytest.skip("PARTTRAIL_EMBEDDING_MODEL_DIR not set")
+    return MiniLM(Path(MODEL_DIR))
+
+
+@pytest.fixture(scope="session")
+def question_filter(engine: Engine, minilm: MiniLM) -> QuestionFilter:
+    load_examples(engine, minilm)
+    return QuestionFilter(engine, minilm)
 
 
 # API fixtures shared by every test module in this folder.

@@ -256,13 +256,19 @@ class AskOut(BaseModel):
 
 
 @router.post("/ask", response_model=AskOut)
-def ask(body: AskIn, auth: AssistantDep, engine: EngineDep, gateway: GatewayDep) -> AskOut:
+def ask(
+    body: AskIn,
+    request: Request,
+    auth: AssistantDep,
+    engine: EngineDep,
+    gateway: GatewayDep,
+) -> AskOut:
     """Answer a question about the company's data, within what the person's role may see."""
     question = body.question.strip()
     if not question:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Type a question first.")
     with explained_failures():
-        reply = Assistant(engine, gateway).ask(
+        reply = Assistant(engine, gateway, request.app.state.question_filter).ask(
             auth.tenant.id,
             auth.session.user_id,
             auth.session.role,

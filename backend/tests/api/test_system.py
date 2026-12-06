@@ -37,6 +37,8 @@ def prod_client() -> TestClient:
         kem_seed=PROD_KEM,
         audit_signing_seed=PROD_AUDIT,
         db_login_key=PROD_AUDIT,
+        # Loads the real model: CI downloads it (see .github/workflows/ci.yml).
+        embedding_model_dir=os.environ.get("PARTTRAIL_EMBEDDING_MODEL_DIR", "/missing"),
         qbo_client_id="client",
         qbo_client_secret="secret",
     )

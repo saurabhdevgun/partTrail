@@ -1,5 +1,8 @@
 """The data assistant: answers questions about the company's own data.
 
+0. Filter. The question is compared with example questions on our own server (no AI, no
+   cost); obvious off-topic, rule-breaking, change requests and small talk get a fixed reply
+   (app/ai/question_filter.py). Everything else carries on.
 1. Route. One model call reads the question and decides what it is: a question the data can
    answer (and the SQL for it), a question about PartTrail, a request to change something, data
    the person's role can't see, or something else entirely. Only data questions go further;
@@ -32,13 +35,14 @@ from app.ai import datasets, sqlguard
 from app.ai.gateway import Gateway
 from app.ai.privacy import Masker
 from app.ai.providers import Message
+from app.ai.question_filter import QuestionFilter
 from app.auth.permissions import Role
 from app.db.session import AI_READER_ROLE, tenant_transaction
 from app.reports import money
 
 log = logging.getLogger("parttrail.ai")
 
-Route = Literal["data", "help", "action", "not_allowed", "off_topic"]
+Route = Literal["data", "help", "action", "not_allowed", "off_topic", "refused", "chat"]
 ROUTES: tuple[Route, ...] = ("data", "help", "action", "not_allowed", "off_topic")
 HISTORY_TURNS = 6
 ROWS_FOR_MODEL = 50
@@ -52,6 +56,15 @@ ACTION = (
     "I can't make changes yet. Make the change in QuickBooks; it shows up here after the next sync."
 )
 NOT_ALLOWED = "That needs information your role can't see. Ask the owner or a manager."
+REFUSED = "I can't help with that. I only answer questions about your company's own data."
+CHAT = "Hi! Ask me about your parts, customers, sales, bills or money in and out."
+# What the question filter answers for each kind it stops, without calling the AI.
+FILTERED: dict[str, tuple[Route, str]] = {
+    "off_topic": ("off_topic", OFF_TOPIC),
+    "injection": ("refused", REFUSED),
+    "action": ("action", ACTION),
+    "chat": ("chat", CHAT),
+}
 NO_ROWS = "I didn't find anything matching that."
 GAVE_UP = "I couldn't work that out. Try asking another way, or more specifically."
 TOO_SLOW = (
@@ -195,9 +208,12 @@ def run(engine: Engine, tenant_id: UUID, sql: str) -> Table:
 
 
 class Assistant:
-    def __init__(self, engine: Engine, gateway: Gateway) -> None:
+    def __init__(
+        self, engine: Engine, gateway: Gateway, question_filter: QuestionFilter | None = None
+    ) -> None:
         self.engine = engine
         self.gateway = gateway
+        self.question_filter = question_filter
 
     def ask(
         self,
@@ -207,6 +223,12 @@ class Assistant:
         question: str,
         history: list[Turn] | None = None,
     ) -> Reply:
+        # 0. The filter, before anything else: an obvious "no" costs no AI call at all.
+        if self.question_filter is not None:
+            decision = self.question_filter.check(question)
+            if decision.blocked:
+                route, canned = FILTERED[decision.kind]
+                return Reply(route, canned)
         views = datasets.allowed(role)
         with tenant_transaction(self.engine, tenant_id) as conn:
             today = money.today(conn)

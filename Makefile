@@ -1,4 +1,4 @@
-.PHONY: setup db migrate api web test test-backend test-frontend e2e lint
+.PHONY: setup db models migrate api web test test-backend test-frontend e2e lint
 
 setup:            ## Install backend and frontend dependencies
 	cd backend && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
@@ -6,6 +6,9 @@ setup:            ## Install backend and frontend dependencies
 
 db:               ## Start local Postgres (needs Docker)
 	docker compose up -d db
+
+models:           ## Download the question filter's local model (about 90 MB, once)
+	cd backend && .venv/bin/python -m app.cli download-model --to ../.models/minilm
 
 migrate:          ## Update the platform database, the template and every company database
 	cd backend && .venv/bin/python -m app.cli migrate

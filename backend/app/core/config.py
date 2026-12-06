@@ -94,6 +94,9 @@ class Settings(BaseModel):
     ai_xai_api_key: SecretStr = SecretStr("")
     # Self-hosted Arize Phoenix, e.g. http://phoenix:6006. Empty: no tracing.
     phoenix_endpoint: str = ""
+    # Folder with the local embedding model (python -m app.cli download-model). Empty: the
+    # question filter is off and every question goes to the AI router.
+    embedding_model_dir: str = ""
 
     @field_validator("base_domain")
     @classmethod
@@ -164,6 +167,8 @@ class Settings(BaseModel):
             raise ValueError("production needs PARTTRAIL_DB_LOGIN_KEY set")
         if self.base_domain == "localhost":
             raise ValueError("production cannot use localhost as base_domain")
+        if not self.embedding_model_dir:
+            raise ValueError("production needs PARTTRAIL_EMBEDDING_MODEL_DIR set")
         if not self.qbo_client_id or not self.qbo_client_secret.get_secret_value():
             raise ValueError("production needs PARTTRAIL_QBO_CLIENT_ID and _SECRET set")
         return self
@@ -239,6 +244,7 @@ class Settings(BaseModel):
             "ai_google_api_key",
             "ai_xai_api_key",
             "phoenix_endpoint",
+            "embedding_model_dir",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():
