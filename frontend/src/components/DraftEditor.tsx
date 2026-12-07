@@ -20,7 +20,7 @@ import { useApi, useDebounced } from "../lib/hooks";
 import { query } from "../lib/api";
 import { Button, Field, Icon, INPUT } from "./ui";
 
-const SMALL = "w-full rounded-lg border border-[#d1d5db] bg-white px-2.5 min-h-11 text-[15px]";
+const SMALL = "w-full min-w-0 rounded-lg border border-[#d1d5db] bg-white px-2.5 min-h-11 text-[15px]";
 
 type Change = (draft: Draft) => void;
 

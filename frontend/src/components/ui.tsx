@@ -155,7 +155,7 @@ export function Segments<T extends string>(props: {
   onChange: (value: T) => void;
 }) {
   return (
-    <div role="group" aria-label={props.label} class="inline-flex bg-[#f4f4f6] rounded-xl p-1">
+    <div role="group" aria-label={props.label} class="inline-flex flex-wrap max-w-full bg-[#f4f4f6] rounded-xl p-1">
       {props.options.map((option) => {
         const on = option.value === props.value;
         return (

@@ -71,9 +71,9 @@ function Stat(props: { label: string; value: string; detail?: string; tone?: "da
     props.tone === "danger" ? "bg-danger-soft text-danger" : props.tone === "warn" ? "bg-warn-soft text-warn" : "bg-canvas";
   return (
     <div class={`rounded-xl px-4 py-3 ${colors}`}>
-      <div class="text-[13px] opacity-80">{props.label}</div>
+      <div class="text-[13px]">{props.label}</div>
       <div class="font-display text-2xl font-bold">{props.value}</div>
-      {props.detail && <div class="text-xs opacity-80">{props.detail}</div>}
+      {props.detail && <div class="text-xs">{props.detail}</div>}
     </div>
   );
 }
@@ -167,7 +167,7 @@ export function Customer({ id }: { id: string }) {
   return (
     <Shell section="customers">
       <nav aria-label="Breadcrumb" class="text-sm text-muted">
-        <Link href="/customers" class="no-underline text-accent">Customers</Link> / {c.display_name}
+        <Link href="/customers" class="text-accent underline underline-offset-2">Customers</Link> / {c.display_name}
       </nav>
       <Card class="p-5 flex flex-wrap gap-6 items-center" label="Customer">
         <div class="flex gap-4 items-center flex-[1_1_320px] min-w-0">

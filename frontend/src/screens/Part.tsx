@@ -37,9 +37,9 @@ function Stat(props: { label: string; value: string; detail?: string; tone?: "da
     props.tone === "danger" ? "bg-danger-soft text-danger" : props.tone === "warn" ? "bg-warn-soft text-warn" : "bg-canvas";
   return (
     <div class={`rounded-xl px-4 py-3 ${colors}`}>
-      <div class="text-[13px] opacity-80">{props.label}</div>
+      <div class="text-[13px]">{props.label}</div>
       <div class="font-display text-2xl font-bold">{props.value}</div>
-      {props.detail && <div class="text-xs opacity-80">{props.detail}</div>}
+      {props.detail && <div class="text-xs">{props.detail}</div>}
     </div>
   );
 }
@@ -211,7 +211,7 @@ export function Part({ id }: { id: string }) {
   return (
     <Shell section="parts">
       <nav aria-label="Breadcrumb" class="text-sm text-muted">
-        <Link href="/parts" class="no-underline">Parts</Link> / {part.part_number}
+        <Link href="/parts" class="underline underline-offset-2">Parts</Link> / {part.part_number}
       </nav>
       <div class="flex flex-wrap gap-4">
         <Card class="p-5 flex flex-col gap-4 flex-[3_1_460px] min-w-0" label="Part">

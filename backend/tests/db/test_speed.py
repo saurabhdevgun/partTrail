@@ -39,22 +39,20 @@ SELECT :t, (ARRAY['Brake chamber', 'Air filter', 'Slack adjuster', 'Brake drum',
        10 + n % 400, 5 + n % 200, n % 60, 10
 FROM generate_series(1, 20000) AS n;
 
-CREATE TEMP TABLE c AS SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers;
-CREATE TEMP TABLE p AS SELECT id, row_number() OVER (ORDER BY id) AS n FROM items;
-
 INSERT INTO sales_documents (tenant_id, doc_type, doc_number, customer_id, txn_date, due_date,
                              total, balance)
 SELECT :t, CASE WHEN n % 10 = 0 THEN 'sales_receipt' ELSE 'invoice' END::sales_doc_type,
        (100000 + n)::text, c.id, current_date - (n % 1100), current_date - (n % 1100) + 30,
        300, CASE WHEN n % 7 = 0 THEN 300 ELSE 0 END
-FROM generate_series(1, 40000) AS n JOIN c ON c.n = 1 + n % 10000;
+FROM generate_series(1, 40000) AS n
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers) c ON c.n = 1 + n % 10000;
 
 INSERT INTO sales_lines (tenant_id, document_id, line_num, item_id, description, qty,
                          unit_price, amount)
 SELECT :t, d.id, k, p.id, 'Part', 1 + k, 100, 100 * (1 + k)
 FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM sales_documents) d
 CROSS JOIN generate_series(1, 3) AS k
-JOIN p ON p.n = 1 + (d.n * 7 + k * 13) % 20000;
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM items) p ON p.n = 1 + (d.n * 7 + k * 13) % 20000;
 
 INSERT INTO vendors (tenant_id, display_name, balance)
 SELECT :t, 'Supplier ' || n, n % 900 FROM generate_series(1, 300) AS n;
@@ -69,7 +67,8 @@ JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM vendors) v ON v.n = 1
 
 INSERT INTO payments (tenant_id, payment_type, customer_id, txn_date, total)
 SELECT :t, 'customer_payment', c.id, current_date - (n % 1100), 250
-FROM generate_series(1, 12000) AS n JOIN c ON c.n = 1 + n % 10000;
+FROM generate_series(1, 12000) AS n
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers) c ON c.n = 1 + n % 10000;
 """
 
 

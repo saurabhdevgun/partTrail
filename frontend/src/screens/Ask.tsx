@@ -116,7 +116,7 @@ function ModelPill() {
       {can("manage_company") && (
         <>
           {" · "}
-          <Link href="/settings" class="text-accent no-underline">
+          <Link href="/settings" class="text-accent underline underline-offset-2">
             change
           </Link>
         </>

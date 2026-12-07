@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from app.api import deps
@@ -98,14 +98,35 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
 SESSION_ENDERS = {("POST", "/api/auth/logout")}
 
 
-def routes(app: FastAPI) -> Iterator[tuple[str, APIRoute]]:
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            for method in sorted(route.methods - {"HEAD"}):
-                yield method, route
+@dataclass(frozen=True)
+class Endpoint:
+    path: str
+    dependant: Any
 
 
-def requirement(route: APIRoute) -> str | Permission:
+def _walk(container: Any, prefix: str = "") -> Iterator[tuple[str, Endpoint]]:
+    """Every endpoint, however the routers are nested (included routers, mounts)."""
+    for r in getattr(container, "routes", None) or []:
+        path = getattr(r, "path", "") or ""
+        if getattr(r, "dependant", None) is not None and getattr(r, "methods", None):
+            full = path if prefix and path.startswith(prefix) else prefix + path
+            for method in sorted(set(r.methods) - {"HEAD"}):
+                yield method, Endpoint(full, r.dependant)
+            continue
+        child = r if getattr(r, "routes", None) else getattr(r, "app", None)
+        if child is not None and child is not container:
+            yield from _walk(child, prefix + path)
+
+
+def routes(app: FastAPI) -> Iterator[tuple[str, Endpoint]]:
+    seen: set[tuple[str, str]] = set()
+    for method, endpoint in _walk(app):
+        if (method, endpoint.path) not in seen:
+            seen.add((method, endpoint.path))
+            yield method, endpoint
+
+
+def requirement(route: Endpoint) -> str | Permission:
     """What the endpoint's dependencies actually demand."""
     found: set[str] = set()
     permissions: set[Permission] = set()
@@ -135,6 +156,10 @@ def requirement(route: APIRoute) -> str | Permission:
 
 def test_every_endpoint_is_in_the_access_table_with_its_real_requirement(app: FastAPI) -> None:
     actual = {(method, route.path): requirement(route) for method, route in routes(app)}
+    shapes = [
+        (type(r).__name__, getattr(r, "path", None), sorted(vars(r))[:12]) for r in app.routes
+    ]
+    assert len(actual) >= len(ACCESS), shapes  # if not, the routers are nested in a new way
     assert actual == ACCESS
 
 
@@ -223,7 +248,7 @@ BODIES: list[Any] = [
 LEAKS = ("Traceback", "psycopg", "sqlalchemy", 'File "/', "SELECT ", "pg_catalog")
 
 
-def body_fields(route: APIRoute) -> list[str]:
+def body_fields(route: Endpoint) -> list[str]:
     body = route.dependant.body_params
     if not body:
         return []
