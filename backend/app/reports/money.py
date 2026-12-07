@@ -259,15 +259,20 @@ def revenue(conn: Connection, months: int) -> Revenue:
     rows = (
         conn.execute(
             text(
+                # Sales are added up by month in one pass, then every month is listed (with 0
+                # for a month without sales). Joining month by month on a date range read
+                # every sale once per month.
                 "WITH m AS (SELECT generate_series(CAST(:start AS date), CAST(:first AS date), "
-                "interval '1 month')::date AS month) "
-                "SELECT m.month, coalesce(round(sum("
+                "interval '1 month')::date AS month), "
+                "sums AS (SELECT date_trunc('month', d.txn_date)::date AS month, round(sum("
                 "CASE WHEN d.doc_type = 'credit_memo' THEN -1 ELSE 1 END "
-                "* (d.total - d.tax_total) * d.exchange_rate), 2), 0.00) AS revenue, "
-                "count(d.id) FILTER (WHERE d.doc_type = 'invoice') AS invoices "
-                "FROM m LEFT JOIN sales_documents d ON d.txn_date >= m.month "
-                "AND d.txn_date < m.month + interval '1 month' AND d.txn_date <= :day "
-                "GROUP BY m.month ORDER BY m.month"
+                "* (d.total - d.tax_total) * d.exchange_rate), 2) AS revenue, "
+                "count(*) FILTER (WHERE d.doc_type = 'invoice') AS invoices "
+                "FROM sales_documents d WHERE d.txn_date >= :start AND d.txn_date <= :day "
+                "GROUP BY 1) "
+                "SELECT m.month, coalesce(s.revenue, 0.00) AS revenue, "
+                "coalesce(s.invoices, 0) AS invoices "
+                "FROM m LEFT JOIN sums s ON s.month = m.month ORDER BY m.month"
             ),
             {"start": _months_back(first, months - 1), "first": first, "day": day},
         )
