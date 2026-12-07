@@ -54,6 +54,11 @@ Upgrading from before Day 14b? Development databases made before each company ha
 database won't migrate: run `docker compose down -v` (deletes local data), then `make db`,
 `make migrate` and `create-company` again.
 
+## What is tested
+
+Security, speed, accessibility and real-world use, on every push: see
+[docs/quality.md](docs/quality.md).
+
 ## Evals
 
 How well the assistant and the document reader work is measured against a sample company with

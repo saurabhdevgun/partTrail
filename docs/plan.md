@@ -23,5 +23,5 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 16 | AI extraction + confirmed QuickBooks writes | Done |
 | 17 | Chat, upload and review screens | Done |
 | 18 | Evals | Done |
-| 19 | UI, accessibility, speed and security tests | Next |
-| 20 | Go live | |
+| 19 | UI, accessibility, speed and security tests | Done |
+| 20 | Go live | Next |
