@@ -264,6 +264,7 @@ export function Ask() {
                   ref={picker}
                   type="file"
                   accept={ACCEPT}
+                  tabIndex={-1}
                   class="sr-only"
                   aria-label="Attach a receipt, PDF, Excel or CSV file"
                   onChange={(e) => void attach((e.target as HTMLInputElement).files?.[0])}

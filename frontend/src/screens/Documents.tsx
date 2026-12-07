@@ -136,7 +136,7 @@ export function Documents() {
           multiple
           accept={ACCEPT}
           disabled={progress !== null}
-          class="sr-only"
+          class="sr-only peer"
           onChange={(e) => {
             const input = e.target as HTMLInputElement;
             void send(input.files).then(() => {
@@ -146,7 +146,7 @@ export function Documents() {
         />
         <label
           for="files"
-          class={`inline-flex items-center gap-2 rounded-xl px-4 min-h-11 font-semibold bg-ink text-white ${progress ? "opacity-60 cursor-wait" : "cursor-pointer"}`}
+          class={`inline-flex items-center gap-2 rounded-xl px-4 min-h-11 font-semibold bg-ink text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent ${progress ? "opacity-60 cursor-wait" : "cursor-pointer"}`}
         >
           Choose files
         </label>

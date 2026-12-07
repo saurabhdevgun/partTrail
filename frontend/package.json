@@ -17,6 +17,7 @@
     "preact": "^10.25.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.10.0",
     "@playwright/test": "^1.49.0",
     "@preact/preset-vite": "^2.9.0",
     "@tailwindcss/vite": "^4.0.0",

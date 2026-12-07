@@ -99,6 +99,8 @@ class Settings(BaseModel):
     embedding_model_dir: str = ""
     # Tesseract languages for reading photos and scans (installed language packs).
     ocr_languages: str = "eng+fra"
+    # Failed sign-ins allowed from one address at one company in 10 minutes (0: no limit).
+    sign_in_failures_per_address: int = 20
 
     @field_validator("base_domain")
     @classmethod
@@ -255,6 +257,7 @@ class Settings(BaseModel):
             "phoenix_endpoint",
             "embedding_model_dir",
             "ocr_languages",
+            "sign_in_failures_per_address",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():

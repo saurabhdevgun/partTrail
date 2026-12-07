@@ -1,0 +1,141 @@
+"""Speed with a busy company's worth of data.
+
+A company several years into PartTrail: 10,000 customers, 20,000 parts, 40,000 invoices and
+sales receipts with 120,000 lines, 12,000 bills and expenses, 12,000 payments. Every screen's
+API calls are timed (the middle of five tries, after one to warm up) and must answer within the
+budget, measured on GitHub's small CI machines; production is faster.
+"""
+
+from __future__ import annotations
+
+import statistics
+import time
+from collections.abc import Callable
+
+import pytest
+from sqlalchemy import text
+
+from app.db.session import tenant_transaction
+
+from .helpers import Company, SignedIn, owner_with_2fa
+
+pytestmark = pytest.mark.db
+
+BUDGET_MS = 400  # per call; most take a fraction of this
+TRIES = 5
+
+SEED = """
+INSERT INTO customers (tenant_id, display_name, billing_city, billing_region, balance, active)
+SELECT :t, 'Customer ' || n || CASE WHEN n % 97 = 0 THEN ' Haulage' ELSE ' Freight' END,
+       (ARRAY['Milton', 'Regina', 'Montréal', 'Thunder Bay'])[1 + n % 4], 'ON',
+       CASE WHEN n % 5 = 0 THEN n % 3000 ELSE 0 END, n % 50 <> 0
+FROM generate_series(1, 10000) AS n;
+
+INSERT INTO items (tenant_id, name, sku, type, unit_price, purchase_cost, qty_on_hand,
+                   reorder_point)
+SELECT :t, (ARRAY['Brake chamber', 'Air filter', 'Slack adjuster', 'Brake drum', 'Lube filter'])
+           [1 + n % 5] || ' ' || n,
+       (ARRAY['BC', 'AF', 'SL', 'DT', 'LF'])[1 + n % 5] || '-' || n, 'inventory',
+       10 + n % 400, 5 + n % 200, n % 60, 10
+FROM generate_series(1, 20000) AS n;
+
+CREATE TEMP TABLE c AS SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers;
+CREATE TEMP TABLE p AS SELECT id, row_number() OVER (ORDER BY id) AS n FROM items;
+
+INSERT INTO sales_documents (tenant_id, doc_type, doc_number, customer_id, txn_date, due_date,
+                             total, balance)
+SELECT :t, CASE WHEN n % 10 = 0 THEN 'sales_receipt' ELSE 'invoice' END::sales_doc_type,
+       (100000 + n)::text, c.id, current_date - (n % 1100), current_date - (n % 1100) + 30,
+       300, CASE WHEN n % 7 = 0 THEN 300 ELSE 0 END
+FROM generate_series(1, 40000) AS n JOIN c ON c.n = 1 + n % 10000;
+
+INSERT INTO sales_lines (tenant_id, document_id, line_num, item_id, description, qty,
+                         unit_price, amount)
+SELECT :t, d.id, k, p.id, 'Part', 1 + k, 100, 100 * (1 + k)
+FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM sales_documents) d
+CROSS JOIN generate_series(1, 3) AS k
+JOIN p ON p.n = 1 + (d.n * 7 + k * 13) % 20000;
+
+INSERT INTO vendors (tenant_id, display_name, balance)
+SELECT :t, 'Supplier ' || n, n % 900 FROM generate_series(1, 300) AS n;
+
+INSERT INTO purchase_documents (tenant_id, doc_type, doc_number, vendor_id, txn_date, due_date,
+                                total, balance)
+SELECT :t, CASE WHEN n % 3 = 0 THEN 'expense' ELSE 'bill' END::purchase_doc_type, 'B' || n,
+       v.id, current_date - (n % 1100), current_date - (n % 1100) + 30, 500,
+       CASE WHEN n % 3 <> 0 AND n % 4 = 0 THEN 500 ELSE 0 END
+FROM generate_series(1, 12000) AS n
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM vendors) v ON v.n = 1 + n % 300;
+
+INSERT INTO payments (tenant_id, payment_type, customer_id, txn_date, total)
+SELECT :t, 'customer_payment', c.id, current_date - (n % 1100), 250
+FROM generate_series(1, 12000) AS n JOIN c ON c.n = 1 + n % 10000;
+"""
+
+
+@pytest.fixture
+def busy(company: Company) -> SignedIn:
+    owner = owner_with_2fa(company)
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
+        for statement in SEED.split(";\n"):
+            if statement.strip():
+                conn.execute(text(statement), {"t": company.tenant_id})
+    with company.admin.begin() as conn:  # fresh statistics, as autovacuum would keep them
+        conn.exec_driver_sql("ANALYZE")
+    return owner
+
+
+def timed(fn: Callable[[], object]) -> float:
+    fn()  # warm up: first-call costs (plans, pools) aren't what people wait for each time
+    runs = []
+    for _ in range(TRIES):
+        started = time.perf_counter()
+        fn()
+        runs.append((time.perf_counter() - started) * 1000)
+    return statistics.median(runs)
+
+
+def test_every_screen_answers_quickly_with_a_busy_company(busy: SignedIn, company: Company) -> None:
+    c = busy.client
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
+        customer = conn.execute(
+            text("SELECT id FROM customers WHERE display_name = 'Customer 97 Haulage'")
+        ).scalar_one()
+        part = conn.execute(text("SELECT id FROM items WHERE sku = 'BC-5'")).scalar_one()
+
+    calls = {
+        "dashboard": "/api/dashboard",
+        "money today": "/api/money/today",
+        "money, 30 days": "/api/money/daily",
+        "money, a year": "/api/money/daily?from=2026-01-01&to=2026-12-31",
+        "bills due": "/api/money/bills?within_days=30",
+        "who owes": "/api/money/receivables",
+        "revenue, 3 years": "/api/money/revenue?months=36",
+        "search bar": "/api/search?q=haul",
+        "search bar, part number typed loosely": "/api/search?q=bc%205",
+        "customers": "/api/customers",
+        "customers, searched": "/api/customers?q=customer%2097",
+        "customers who owe, most first": "/api/customers?filter=owes&sort=owes",
+        "one customer": f"/api/customers/{customer}",
+        "customer's invoices": f"/api/customers/{customer}/invoices",
+        "customer's invoices with a part": f"/api/customers/{customer}/invoices?part=bc5",
+        "parts": "/api/parts",
+        "parts, searched": "/api/parts?q=brake%20chamber",
+        "parts, typo": "/api/parts?q=brak%20chamer",
+        "parts running low": "/api/parts?low_stock=true",
+        "one part": f"/api/parts/{part}",
+        "what each customer paid for a part": f"/api/parts/{part}/prices",
+    }
+    results = {}
+    for name, path in calls.items():
+
+        def get(path: str = path) -> None:
+            r = c.get(path)
+            assert r.status_code == 200, f"{path}: {r.status_code} {r.text[:200]}"
+
+        results[name] = timed(get)
+    ranked = sorted(results.items(), key=lambda x: -x[1])
+    report = "\n".join(f"{ms:7.1f} ms  {name}" for name, ms in ranked)
+    print(report)
+    slow = {name: round(ms) for name, ms in results.items() if ms > BUDGET_MS}
+    assert slow == {}, report

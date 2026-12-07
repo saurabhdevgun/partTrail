@@ -10,10 +10,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+import psycopg
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import DataError
 
 from app.ai.embeddings import MiniLM
 from app.ai.gateway import Gateway
@@ -26,6 +28,7 @@ from app.api import lookups as lookups_api
 from app.api import money as money_api
 from app.api import quickbooks as quickbooks_api
 from app.api import users as users_api
+from app.auth.throttle import Throttle
 from app.companies import CompanyDatabases, Directory
 from app.core.config import Settings, get_settings
 from app.core.logs import get_logger, request_id_var, setup_logging, tenant_var, user_var
@@ -87,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.cipher = build_cipher(settings)
     app.state.realm_index = build_realm_index(settings)
     app.state.audit_signer = build_audit_signer(settings)
+    app.state.sign_in_throttle = Throttle(settings.sign_in_failures_per_address)
     app.state.http = httpx.Client(follow_redirects=False)  # for Intuit; swapped out in tests
     # Model providers get their own client: separate connection pool and timeouts.
     app.state.ai_http = httpx.Client(follow_redirects=False)
@@ -114,6 +118,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except UnknownHostError:
                 return JSONResponse({"detail": "Unknown host."}, status_code=400)
         return await call_next(request)
+
+    async def unusable_data(request: Request, exc: Exception) -> JSONResponse:
+        """Values the database can't take, such as a hidden NUL character in a search: the
+        person's input, so a 400 that says so, not a crash."""
+        log.info("http.bad_data", extra={"path": request.url.path, "error": type(exc).__name__})
+        return JSONResponse(
+            {
+                "detail": "Something you sent can't be used: it has a character or value that "
+                "isn't allowed. Please check it."
+            },
+            status_code=400,
+        )
+
+    for kind in (DataError, psycopg.DataError):
+        app.add_exception_handler(kind, unusable_data)
 
     @app.middleware("http")
     async def request_log(

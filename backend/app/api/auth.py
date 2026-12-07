@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.auth import service
 from app.auth.permissions import ROLE_PERMISSIONS, ROLES_REQUIRING_2FA
 from app.auth.service import AuthError, MfaState, NewSession
+from app.auth.throttle import Throttle
 from app.core.config import Settings
 from app.core.passwords import PasswordPolicyError
 from app.db.session import tenant_transaction
@@ -22,6 +23,7 @@ from .deps import (
     SettingsDep,
     SetupSessionDep,
     TenantDep,
+    ThrottleDep,
     clear_session_cookies,
     client_ip,
     set_session_cookies,
@@ -38,6 +40,25 @@ ERROR_STATUS = {
     "already_enabled": status.HTTP_409_CONFLICT,
     "no_secret": status.HTTP_400_BAD_REQUEST,
 }
+
+
+# Failures that count towards the limit per network address (app/auth/throttle.py).
+COUNTED = frozenset({"invalid_credentials", "invalid_code", "invite_invalid"})
+
+
+def _guard(throttle: Throttle, key: tuple[object, ...]) -> None:
+    wait = throttle.wait(key)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many failed sign-ins from your network. Try again in a few minutes.",
+            headers={"Retry-After": str(wait)},
+        )
+
+
+def _count(throttle: Throttle, key: tuple[object, ...], error: AuthError | None) -> None:
+    if error is not None and error.code in COUNTED:
+        throttle.failed(key)
 
 
 def http_error(err: AuthError) -> HTTPException:
@@ -105,8 +126,11 @@ def login(
     tenant: TenantDep,
     settings: SettingsDep,
     engine: EngineDep,
+    throttle: ThrottleDep,
 ) -> LoginOut:
     ip, ua = client_ip(request), request.headers.get("user-agent")
+    key = (ip, tenant.id)
+    _guard(throttle, key)
     error: AuthError | None = None
     # Failures are recorded (lockout counter, audit) so the transaction must commit even then.
     with tenant_transaction(engine, tenant.id) as conn:
@@ -123,6 +147,7 @@ def login(
             )
             if state is MfaState.COMPLETE:
                 service.audit(conn, tenant.id, "login_succeeded", actor=user_id, ip=ip)
+    _count(throttle, key, error)
     if error is not None:
         raise http_error(error)
     return _issue(response, settings, new)
@@ -137,10 +162,13 @@ def verify_code(
     settings: SettingsDep,
     engine: EngineDep,
     cipher: CipherDep,
+    throttle: ThrottleDep,
 ) -> LoginOut:
     if auth.session.mfa_state is not MfaState.PENDING:
         raise HTTPException(status.HTTP_409_CONFLICT, "You're already signed in.")
     ip, ua = client_ip(request), request.headers.get("user-agent")
+    key = (ip, auth.tenant.id)
+    _guard(throttle, key)
     error: AuthError | None = None
     with tenant_transaction(engine, auth.tenant.id) as conn:
         if service.is_locked(conn, auth.session.user_id):
@@ -166,6 +194,7 @@ def verify_code(
                 service.audit(
                     conn, auth.tenant.id, "login_succeeded", actor=auth.session.user_id, ip=ip
                 )
+    _count(throttle, key, error)
     if error is not None:
         raise http_error(error)
     return _issue(response, settings, new)
@@ -225,10 +254,13 @@ def totp_enable(
     settings: SettingsDep,
     engine: EngineDep,
     cipher: CipherDep,
+    throttle: ThrottleDep,
 ) -> LoginOut:
     if auth.session.totp_enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is already on.")
     ip, ua = client_ip(request), request.headers.get("user-agent")
+    key = (ip, auth.tenant.id)
+    _guard(throttle, key)
     error: AuthError | None = None
     with tenant_transaction(engine, auth.tenant.id) as conn:
         try:
@@ -247,6 +279,7 @@ def totp_enable(
                 ip=ip,
                 user_agent=ua,
             )
+    _count(throttle, key, error)
     if error is not None:
         raise http_error(error)
     return _issue(response, settings, new)
@@ -254,8 +287,14 @@ def totp_enable(
 
 @router.post("/accept-invite", response_model=AcceptInviteOut)
 def accept_invite(
-    body: AcceptInviteIn, request: Request, tenant: TenantDep, engine: EngineDep
+    body: AcceptInviteIn,
+    request: Request,
+    tenant: TenantDep,
+    engine: EngineDep,
+    throttle: ThrottleDep,
 ) -> AcceptInviteOut:
+    key = (client_ip(request), tenant.id)
+    _guard(throttle, key)
     error: AuthError | None = None
     with tenant_transaction(engine, tenant.id) as conn:
         try:
@@ -266,6 +305,7 @@ def accept_invite(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(err)) from err
         except AuthError as err:
             error = err
+    _count(throttle, key, error)
     if error is not None:
         raise http_error(error)
     return AcceptInviteOut(status="ok", must_set_up_2fa=role in ROLES_REQUIRING_2FA)

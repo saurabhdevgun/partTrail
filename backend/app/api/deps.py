@@ -16,6 +16,7 @@ from sqlalchemy import Engine
 
 from app.auth.permissions import Permission, can
 from app.auth.service import MfaState, SessionInfo, load_session
+from app.auth.throttle import Throttle
 from app.companies import Company, CompanyDatabases, Directory
 from app.core import tokens
 from app.core.config import Environment, Settings
@@ -65,6 +66,14 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 DirectoryDep = Annotated[Directory, Depends(get_directory)]
 DatabasesDep = Annotated[CompanyDatabases, Depends(get_databases)]
 CipherDep = Annotated[TenantCipher, Depends(get_cipher)]
+
+
+def get_throttle(request: Request) -> Throttle:
+    throttle: Throttle = request.app.state.sign_in_throttle
+    return throttle
+
+
+ThrottleDep = Annotated[Throttle, Depends(get_throttle)]
 
 
 def get_realm_index(request: Request) -> RealmIndex:

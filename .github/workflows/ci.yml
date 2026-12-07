@@ -55,6 +55,29 @@ jobs:
       # CI=true makes the API tests fail (not skip) if FastAPI is missing.
       - run: pytest --cov --cov-report=term-missing
 
+  dependencies:
+    name: Dependencies (known vulnerabilities)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # Every Python package the server runs with, checked against the public advisories.
+      - run: uv pip install --system -e "backend/.[dev]" pip-audit
+      - run: pip-audit --skip-editable --progress-spinner off
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-audit --no-fund
+        working-directory: frontend
+      # What ships to browsers: no known vulnerability at all. Build tools: nothing high or worse.
+      - run: npm audit --omit=dev --audit-level=low
+        working-directory: frontend
+      - run: npm audit --audit-level=high
+        working-directory: frontend
+
   frontend:
     name: Frontend (types, unit tests, build, size budget)
     runs-on: ubuntu-latest
