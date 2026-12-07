@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.db.session import tenant_transaction
-from app.documents import drafts
+from app.documents import drafts, reading
 from tests.fake_intuit import FakeIntuit, fault
 
 from .ai_fakes import FakeModels
@@ -252,7 +252,8 @@ def test_a_refusal_is_explained_and_the_retry_uses_the_same_request_id(
     assert state["post_status"] == "failed" and state["post_error"] == "Account is inactive"
 
     assert post(owner, doc_id).json()["post_status"] == "posted"
-    request_ids = [r.url.params["requestid"] for r in intuit.requests if r.method == "POST"]
+    writes = [r for r in intuit.requests if "requestid" in r.url.params]
+    request_ids = [r.url.params["requestid"] for r in writes]
     assert len(request_ids) == 2 and len(set(request_ids)) == 1
 
 
@@ -313,8 +314,7 @@ def test_unexpected_failures_are_recorded(
         raise RuntimeError("bug")
 
     monkeypatch.setattr(drafts, "payload", broken)
-    with pytest.raises(RuntimeError):
-        post(owner, doc_id)
+    assert post(owner, doc_id).status_code == 500
     state = owner.client.get(f"{DOCS}/{doc_id}/draft").json()
     assert (
         state["post_status"] == "failed"
@@ -385,3 +385,20 @@ def test_the_pick_lists(owner: SignedIn) -> None:
     assert [a["name"] for a in ref["asset_accounts"]] == ["Inventory Asset"]
     assert [t["name"] for t in ref["tax_codes"]] == ["Exempt", "HST ON"]
     assert [v["name"] for v in ref["vendors"]] == ["Esso Fuel"]
+
+
+def test_an_expense_without_a_supplier(
+    owner: SignedIn, models: FakeModels, intuit: FakeIntuit
+) -> None:
+    doc_id = upload(owner, RECEIPT)
+    form = {key: value for key, value in EXPENSE_FORM.items() if key != "vendor"}
+    assert make_draft(owner, models, doc_id, form, "expense")["problems"] == []
+    assert post(owner, doc_id).json()["post_status"] == "posted"
+    assert "EntityRef" not in intuit.writes[-1][1]
+
+
+def test_pick_lists_for_a_company_without_accounts(company: Company) -> None:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
+        lists = reading.load_lists(conn)
+    assert lists.inventory_defaults == {"income": None, "expense": None, "asset": None}
+    assert lists.expense_accounts == {} and lists.home_currency == "CAD"

@@ -40,6 +40,9 @@ LISTS = Lists(
         ("n/a", None),
         ("1e20", None),
         ("", None),
+        ("CAD 1 234,00", None),  # ambiguous: left for the person
+        ("USD 12.50", Decimal("12.50")),
+        (float("nan"), None),
     ],
 )
 def test_amounts(value: object, expected: Decimal | None) -> None:
@@ -119,7 +122,7 @@ def test_a_bill_splits_part_lines_from_account_lines() -> None:
         (PART, Decimal("4.0000"), Decimal("52.0000"))
     ]
     assert [(x.description, x.amount) for x in draft.lines] == [
-        ("", Decimal("0")),  # AD-9 isn't a known part: an account line to finish
+        ("", Decimal("300.00")),  # AD-9 isn't a known part: an account line to finish
         ("Freight", Decimal("25.00")),
     ]
 

@@ -85,10 +85,13 @@ Reply with one JSON object and nothing else, shaped like:
 
 
 def _decimal(value: Any, places: str = "0.01") -> Decimal | None:
+    """A number the AI wrote: a JSON number, or text like "$1,234.50" or "CAD 12.50"."""
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        value = re.sub(r"^\s*(CAD|USD|C\$|US\$|\$)\s*|,(?=\d{3}\b)|\s+$", "", value)
     try:
-        number = Decimal(re.sub(r"[^0-9.\-]", "", str(value)))
+        number = Decimal(str(value))
     except InvalidOperation:
         return None
     if not number.is_finite() or abs(number) >= Decimal("1e12"):

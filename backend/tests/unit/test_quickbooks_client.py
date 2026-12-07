@@ -403,7 +403,7 @@ class TestCreate:
         other = client.create("Vendor", {"DisplayName": "Axle World 2"}, "req-2")
         assert first == again and first["Id"] != other["Id"]
         assert len(fake.writes) == 2 and client.calls["write"] == 3
-        posted = [r for r in fake.requests if r.method == "POST"]
+        posted = [r for r in fake.requests if "requestid" in r.url.params]
         assert posted[0].url.params["requestid"] == "req-1"
         assert posted[0].url.path.endswith("/vendor")
 

@@ -58,6 +58,8 @@ TENANT_TABLES = (
     "ai_settings",
     "ai_usage",
     "documents",
+    "accounts",
+    "tax_codes",
 )
 
 
@@ -265,6 +267,13 @@ def seed_rows(engine: Engine, admin: Engine, tid: uuid.UUID, slug: str, name: st
                 "VALUES (:h, :t, :u, 'quickbooks', now() + interval '10 minutes')"
             ),
             {"h": os.urandom(32), "t": tid, "u": user},
+        )
+        conn.execute(
+            text("INSERT INTO accounts (tenant_id, name) VALUES (:t, :n)"),
+            {"t": tid, "n": f"{name} account"},
+        )
+        conn.execute(
+            text("INSERT INTO tax_codes (tenant_id, name) VALUES (:t, 'HST ON')"), {"t": tid}
         )
         conn.execute(
             text(

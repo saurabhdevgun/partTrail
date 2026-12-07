@@ -284,6 +284,19 @@ def test_warnings() -> None:
     assert drafts.warnings(bill) == []
 
 
+def test_invoice_totals_and_a_bill_without_tax_codes_or_due_date() -> None:
+    invoice = InvoiceDraft(item_lines=[ItemLine(qty=Decimal(3), unit_price=Decimal("2.5"))])
+    assert drafts.lines_total(invoice) == Decimal("7.50")
+    bill = BillDraft(
+        date=date(2026, 1, 1),
+        vendor=Party(id=VENDOR),
+        item_lines=[ItemLine(item_id=PART, qty=Decimal(1), unit_price=Decimal(5))],
+    )
+    entity, body = drafts.payload(bill, known(tax=False), "56")
+    assert "DueDate" not in body and "GlobalTaxCalculation" not in body
+    assert "TaxCodeRef" not in body["Line"][0]["ItemBasedExpenseLineDetail"]
+
+
 def test_drafts_round_trip_through_json() -> None:
     for draft in (expense(), inventory()):
         assert drafts.parse(drafts.dump(draft)) == draft

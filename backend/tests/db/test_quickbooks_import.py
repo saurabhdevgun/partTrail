@@ -443,8 +443,10 @@ def test_one_import_at_a_time(owner: SignedIn, company: Company, engine: Engine)
 def test_quickbooks_error_part_way(
     owner: SignedIn, company: Company, engine: Engine, intuit: FakeIntuit
 ) -> None:
-    # Customers import fine; QuickBooks refuses the vendor query.
+    # Accounts, tax codes and customers import fine; QuickBooks refuses the vendor query.
     intuit.api_script = [
+        httpx.Response(200, json={"QueryResponse": {}}),
+        httpx.Response(200, json={"QueryResponse": {}}),
         httpx.Response(200, json={"QueryResponse": {"Customer": RECORDS["Customer"]}}),
         fault(400, "ValidationFault", "Something odd", "2010"),
     ]
@@ -457,7 +459,7 @@ def test_quickbooks_error_part_way(
     assert "items" not in status
     assert last_audit(company, "quickbooks_import_failed") == {
         "error": "QboApiError",
-        "quickbooks_calls": 2,
+        "quickbooks_calls": 4,
     }
 
     # Running again succeeds and clears the error.
@@ -489,7 +491,7 @@ def test_unexpected_failure_is_recorded(company: Company, engine: Engine) -> Non
             importer.import_all(company.engine, company.tenant_id, client)
     with tenant_transaction(company.engine, company.tenant_id) as conn:
         error = conn.execute(
-            text("SELECT last_error FROM sync_state WHERE entity = 'customers'")
+            text("SELECT last_error FROM sync_state WHERE entity = 'accounts'")  # the first
         ).scalar()
     assert error == "QuickBooks needs to be connected again."
 
