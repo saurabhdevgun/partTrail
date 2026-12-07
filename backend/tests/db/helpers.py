@@ -36,6 +36,7 @@ def settings() -> Settings:
         company_template_db=TEMPLATE,
         qbo_client_id="test-client",
         qbo_client_secret="test-secret",
+        client_ip_header="cf-connecting-ip",  # as if behind an edge that sets it
     )
 
 

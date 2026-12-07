@@ -1,0 +1,44 @@
+# Release to production: only after every CI check has passed on main, or when started by hand.
+# Needs two repository secrets: DIGITALOCEAN_ACCESS_TOKEN (a token limited to this app) and
+# DIGITALOCEAN_APP_ID. The app spec (.do/app.yaml) is applied by hand when it changes, so a
+# release can never wipe the secrets set in the control panel.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false   # never stop a release halfway
+
+jobs:
+  deploy:
+    name: Release to DigitalOcean (Toronto)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production   # add required reviewers here to approve each release by hand
+    steps:
+      - uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+      # Builds this commit, runs the migrate step, then swaps traffic over; a failed step
+      # leaves the current release serving.
+      - env:
+          APP_ID: ${{ secrets.DIGITALOCEAN_APP_ID }}
+        run: doctl apps create-deployment "$APP_ID" --wait
+      - env:
+          APP_ID: ${{ secrets.DIGITALOCEAN_APP_ID }}
+        run: |
+          host=$(doctl apps get "$APP_ID" --format DefaultIngress --no-header)
+          curl --fail --silent --show-error --max-time 20 "$host/api/health"

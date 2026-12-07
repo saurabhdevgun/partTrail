@@ -24,7 +24,7 @@ from app.ai.question_filter import QuestionFilter
 from app.auth.permissions import Role
 from app.companies import CompanyDatabases
 from app.core.config import Settings
-from app.db.session import make_engine, tenant_transaction
+from app.db.session import tenant_transaction
 from app.documents import classify, reading
 from app.documents.extract import extract
 from app.documents.sniff import FileType
@@ -75,7 +75,6 @@ def run(
     cipher = build_cipher(settings)
     gateway = Gateway(cipher, settings, http, build_log_redactor(settings), tracer)
     databases = CompanyDatabases(settings)
-    platform = make_engine(settings)
     slug = f"eval-{uuid.uuid4().hex[:10]}"
     made = provisioning.create_company(
         settings, slug, "Northline Truck Parts", "CA", f"owner@{slug}.example"
@@ -121,8 +120,5 @@ def run(
         report.cost_usd = runner.spent(engine, company.id)
     finally:
         databases.forget(company)
-        with platform.begin() as conn:
-            conn.execute(text("DELETE FROM companies WHERE id = :i"), {"i": company.id})
-        platform.dispose()
-        provisioning.drop_database(settings, company.db_name)
+        provisioning.remove_company(settings, company)
     return report

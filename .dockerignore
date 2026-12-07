@@ -1,0 +1,21 @@
+# Only what the image needs; never secrets or local state.
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/test-results
+**/playwright-report
+.git
+.github
+.models
+docs
+experiments
+eval-report
+backend/tests
+frontend/e2e
+frontend/tests

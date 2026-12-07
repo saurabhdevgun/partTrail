@@ -85,12 +85,15 @@ RealmIndexDep = Annotated[RealmIndex, Depends(get_realm_index)]
 
 
 def client_ip(request: Request) -> str | None:
-    """The caller's IP address for audit logs, or None if it is not a valid address.
+    """The caller's IP address (audit log, sign-in limit), or None if it isn't a valid address.
 
-    Behind Cloudflare the real address arrives in CF-Connecting-IP, which the edge overwrites,
-    so clients cannot forge it there. Elsewhere the socket address is used.
+    Behind the hosting's edge the real address arrives in a header the edge always overwrites
+    (PARTTRAIL_CLIENT_IP_HEADER; do-connecting-ip on DigitalOcean), so a visitor can't forge
+    it. No header is trusted unless configured: elsewhere the connection's address is used.
     """
-    raw = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+    header = request.app.state.settings.client_ip_header
+    socket = request.client.host if request.client else ""
+    raw = (request.headers.get(header) if header else None) or socket
     try:
         return str(ipaddress.ip_address(raw.strip()))
     except ValueError:

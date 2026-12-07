@@ -25,6 +25,7 @@ def prod(**overrides: object) -> Settings:
         "embedding_model_dir": "/models/minilm",
         "qbo_client_id": "client",
         "qbo_client_secret": "secret",
+        "client_ip_header": "do-connecting-ip",
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
@@ -132,6 +133,10 @@ class TestProductionSafety:
     def test_production_needs_the_question_filter_model(self) -> None:
         with pytest.raises(ValidationError, match="PARTTRAIL_EMBEDDING_MODEL_DIR"):
             prod(embedding_model_dir="")
+
+    def test_production_needs_the_edge_address_header(self) -> None:
+        with pytest.raises(ValidationError, match="PARTTRAIL_CLIENT_IP_HEADER"):
+            prod(client_ip_header="")
 
     def test_production_refuses_localhost(self) -> None:
         with pytest.raises(ValidationError, match="localhost"):

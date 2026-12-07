@@ -23,7 +23,8 @@ from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, pool, text
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import OperationalError
 
 from app.auth import service
 from app.auth.permissions import Role
@@ -280,3 +281,117 @@ def migrate_all(
             return MigrationReport(updated, company.slug)
         updated.append(company.slug)
     return MigrationReport(updated, None)
+
+
+def remove_company(settings: Settings, company: Company) -> None:
+    """Take a company out of the directory, then drop its database and login."""
+    platform = create_engine(admin_url(settings), poolclass=pool.NullPool)
+    try:
+        with platform.begin() as conn:
+            conn.execute(text("DELETE FROM companies WHERE id = :i"), {"i": company.id})
+    finally:
+        platform.dispose()
+    drop_database(settings, company.db_name, company.db_host)
+
+
+# The web app's own login to the platform database: member of parttrail_platform, nothing more.
+WEB_LOGIN = "parttrail_web"
+
+
+def platform_login(settings: Settings) -> URL:
+    """Create (or refresh) the web app's login, its password derived from the login key like
+    every company's, and return the database URL the web app should use."""
+    password = login_password(settings, WEB_LOGIN)
+    engine = _admin(admin_url(settings))
+    try:
+        with engine.connect() as conn:
+            exists = conn.execute(
+                text("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :n)"), {"n": WEB_LOGIN}
+            ).scalar_one()
+            verb = "ALTER" if exists else "CREATE"
+            conn.exec_driver_sql(
+                f"{verb} ROLE {_quote_ident(WEB_LOGIN)} LOGIN PASSWORD '{password}'"
+            )
+            conn.exec_driver_sql(f"GRANT parttrail_platform TO {_quote_ident(WEB_LOGIN)}")
+    finally:
+        engine.dispose()
+    return make_url(settings.admin_url).set(username=WEB_LOGIN, password=password)
+
+
+REQUIRED_EXTENSIONS = frozenset({"vector", "pg_trgm", "citext"})
+_login_url = company_url  # the rehearsal's way to a company login (replaceable in tests)
+
+
+@dataclass(frozen=True)
+class Check:
+    step: str
+    problem: str | None = None  # None: passed
+
+
+def rehearse(settings: Settings) -> list[Check]:
+    """Everything a new company needs, tried on the real database server with a throwaway
+    company that is removed afterwards: run once before going live, and after server changes."""
+    checks: list[Check] = []
+
+    def check(step: str, work: Callable[[], object]) -> bool:
+        try:
+            work()
+        except Exception as exc:  # noqa: BLE001 - every failure is reported, not raised
+            checks.append(Check(step, f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"))
+            return False
+        checks.append(Check(step))
+        return True
+
+    def extensions() -> None:
+        engine = create_engine(admin_url(settings), poolclass=pool.NullPool)
+        try:
+            with engine.connect() as conn:
+                found = set(
+                    conn.execute(text("SELECT name FROM pg_available_extensions")).scalars()
+                )
+        finally:
+            engine.dispose()
+        missing = REQUIRED_EXTENSIONS - found
+        if missing:
+            raise ProvisioningError(f"missing extensions: {', '.join(sorted(missing))}")
+
+    check("the server has pgvector, pg_trgm and citext", extensions)
+    made: list[Company] = []
+    slug = f"check-{secrets.token_hex(5)}"
+    if not check(
+        "a company database and login can be created",
+        lambda: made.append(
+            create_company(settings, slug, "Rehearsal", "CA", f"owner@{slug}.example").company
+        ),
+    ):
+        return checks
+    company = made[0]
+    try:
+
+        def own_database() -> None:
+            engine = create_engine(_login_url(settings, company), poolclass=pool.NullPool)
+            try:
+                with tenant_transaction(engine, company.id) as conn:
+                    conn.execute(text("SELECT count(*) FROM customers")).scalar_one()
+            finally:
+                engine.dispose()
+
+        def nothing_else() -> None:
+            platform = _login_url(settings, company).set(
+                database=make_url(settings.admin_url).database
+            )
+            engine = create_engine(platform, poolclass=pool.NullPool)
+            try:
+                with engine.connect():
+                    pass
+            except OperationalError:
+                return  # refused, as it should be
+            finally:
+                engine.dispose()
+            raise ProvisioningError("a company login could open the platform database")
+
+        check("the company's login opens its own database", own_database)
+        check("the company's login can't open the platform database", nothing_else)
+    finally:
+        check("the company can be removed again", lambda: remove_company(settings, company))
+    return checks

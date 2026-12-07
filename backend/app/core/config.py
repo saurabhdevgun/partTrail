@@ -101,6 +101,12 @@ class Settings(BaseModel):
     ocr_languages: str = "eng+fra"
     # Failed sign-ins allowed from one address at one company in 10 minutes (0: no limit).
     sign_in_failures_per_address: int = 20
+    # The header in which the hosting's edge puts the visitor's real address
+    # (DigitalOcean App Platform: do-connecting-ip). Only trust a header the edge always
+    # overwrites; empty: use the connection's own address (local development).
+    client_ip_header: str = ""
+    # The built web app (frontend/dist) to serve beside the API; empty: API only.
+    frontend_dir: str = ""
 
     @field_validator("base_domain")
     @classmethod
@@ -182,6 +188,10 @@ class Settings(BaseModel):
             raise ValueError("production needs PARTTRAIL_EMBEDDING_MODEL_DIR set")
         if not self.qbo_client_id or not self.qbo_client_secret.get_secret_value():
             raise ValueError("production needs PARTTRAIL_QBO_CLIENT_ID and _SECRET set")
+        if not self.client_ip_header:
+            raise ValueError(
+                "production needs PARTTRAIL_CLIENT_IP_HEADER (do-connecting-ip on DigitalOcean)"
+            )
         return self
 
     @property
@@ -258,6 +268,8 @@ class Settings(BaseModel):
             "embedding_model_dir",
             "ocr_languages",
             "sign_in_failures_per_address",
+            "client_ip_header",
+            "frontend_dir",
         ):
             raw = source.get(f"{ENV_PREFIX}{field.upper()}")
             if raw is not None and raw.strip():

@@ -14,7 +14,7 @@ import psycopg
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.exc import DataError
 
@@ -224,4 +224,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(lookups_api.router)
     app.include_router(money_api.router)
     app.include_router(ai_api.router)
+    if settings.frontend_dir:
+        serve_frontend(app, Path(settings.frontend_dir))
     return app
+
+
+# Built files whose names carry a content hash: they never change, so browsers keep them.
+FOREVER = "public, max-age=31536000, immutable"
+
+
+def serve_frontend(app: FastAPI, dist: Path) -> None:
+    """The built web app, from the same server as the API, so its pages get the same security
+    headers. Unknown paths get index.html: the app's own router shows the right screen."""
+    root = dist.resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        raise RuntimeError(f"PARTTRAIL_FRONTEND_DIR has no index.html: {root}")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str) -> Response:
+        if path == "api" or path.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        wanted = (root / path).resolve()
+        if path and wanted.is_file() and wanted.is_relative_to(root) and wanted != index:
+            cache = FOREVER if path.startswith("assets/") else "public, max-age=3600"
+            return FileResponse(wanted, headers={"cache-control": cache})
+        # The page itself is always fetched fresh, so a new release shows at once.
+        return FileResponse(index, headers={"cache-control": "no-cache"})

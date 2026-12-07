@@ -1,0 +1,128 @@
+# PartTrail on DigitalOcean App Platform, Toronto. Everything (app, jobs, database) in Canada.
+#
+# Secrets are never written here: each `type: SECRET` value is set once in the control panel
+# (Apps > parttrail > Settings > Environment variables) or with `doctl apps update`. See
+# docs/go-live.md for the order of first-time setup.
+name: parttrail
+region: tor
+
+alerts:
+  - rule: DEPLOYMENT_FAILED
+  - rule: DOMAIN_FAILED
+
+# parttrail.app is the sign-up and admin site; every company is <slug>.parttrail.app.
+# App Platform issues and renews the certificates (the domain uses DigitalOcean DNS).
+domains:
+  - domain: parttrail.app
+    type: PRIMARY
+    wildcard: true
+    zone: parttrail.app
+    minimum_tls_version: "1.2"
+
+# The same settings for the web app and every job.
+envs:
+  - key: PARTTRAIL_ENVIRONMENT
+    value: production
+  - key: PARTTRAIL_BASE_DOMAIN
+    value: parttrail.app
+  - key: PARTTRAIL_CLIENT_IP_HEADER
+    value: do-connecting-ip       # set by App Platform's edge; visitors can't forge it
+  - key: PARTTRAIL_LOG_LEVEL
+    value: INFO
+  - key: PARTTRAIL_DATABASE_URL   # the web app's own login: `python -m app.cli platform-login`
+    type: SECRET
+  - key: PARTTRAIL_DATA_KEY       # these four from `python -m app.cli generate-secrets`
+    type: SECRET
+  - key: PARTTRAIL_KEM_SEED
+    type: SECRET
+  - key: PARTTRAIL_AUDIT_SIGNING_SEED
+    type: SECRET
+  - key: PARTTRAIL_DB_LOGIN_KEY
+    type: SECRET
+  - key: PARTTRAIL_QBO_CLIENT_ID  # Intuit production keys
+    type: SECRET
+  - key: PARTTRAIL_QBO_CLIENT_SECRET
+    type: SECRET
+  - key: PARTTRAIL_QBO_ENVIRONMENT
+    value: production
+  - key: PARTTRAIL_QBO_WEBHOOK_VERIFIER
+    type: SECRET
+  - key: PARTTRAIL_AI_ANTHROPIC_API_KEY   # optional: PartTrail's own AI keys, for companies
+    type: SECRET                          # that use them instead of their own
+  - key: PARTTRAIL_AI_OPENAI_API_KEY
+    type: SECRET
+  - key: PARTTRAIL_AI_GOOGLE_API_KEY
+    type: SECRET
+  - key: PARTTRAIL_AI_XAI_API_KEY
+    type: SECRET
+
+services:
+  - name: web
+    dockerfile_path: Dockerfile
+    source_dir: /
+    github:
+      repo: saurabhdevgun/partTrail
+      branch: main
+      deploy_on_push: false       # deploys come from CI, only after every check passes
+    http_port: 8080
+    instance_size_slug: apps-s-1vcpu-1gb
+    instance_count: 1
+    health_check:
+      http_path: /api/health
+      initial_delay_seconds: 20
+      period_seconds: 15
+
+jobs:
+  # Before each release goes live: update the directory, the template and every company's
+  # database, and the question filter's examples. A failure stops the release.
+  - name: migrate
+    kind: PRE_DEPLOY
+    dockerfile_path: Dockerfile
+    source_dir: /
+    github:
+      repo: saurabhdevgun/partTrail
+      branch: main
+      deploy_on_push: false
+    instance_size_slug: apps-s-1vcpu-1gb
+    run_command: sh -c "python -m app.cli migrate && python -m app.cli load-question-examples"
+    envs:
+      - key: PARTTRAIL_ADMIN_DATABASE_URL   # doadmin: only this step may create and change
+        type: SECRET                        # databases; the web app never has it
+
+  # What changed in QuickBooks, for every connected company (webhooks fill in between).
+  - name: sync-changes
+    kind: SCHEDULED
+    schedule:
+      cron: "*/15 * * * *"
+      time_zone: America/Toronto
+    dockerfile_path: Dockerfile
+    source_dir: /
+    github:
+      repo: saurabhdevgun/partTrail
+      branch: main
+      deploy_on_push: false
+    instance_size_slug: apps-s-1vcpu-1gb
+    run_command: python -m app.cli sync-changes
+
+  # Nightly: delete QuickBooks data of companies disconnected over 30 days ago, and sign the
+  # end of every company's audit log.
+  - name: nightly
+    kind: SCHEDULED
+    schedule:
+      cron: "15 3 * * *"
+      time_zone: America/Toronto
+    dockerfile_path: Dockerfile
+    source_dir: /
+    github:
+      repo: saurabhdevgun/partTrail
+      branch: main
+      deploy_on_push: false
+    instance_size_slug: apps-s-1vcpu-1gb
+    run_command: sh -c "python -m app.cli purge-disconnected && python -m app.cli anchor-audit"
+
+databases:
+  - name: db
+    cluster_name: parttrail-db      # the managed cluster made first (docs/go-live.md)
+    engine: PG
+    version: "16"
+    production: true

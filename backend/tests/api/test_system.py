@@ -41,6 +41,7 @@ def prod_client() -> TestClient:
         embedding_model_dir=os.environ.get("PARTTRAIL_EMBEDDING_MODEL_DIR", "/missing"),
         qbo_client_id="client",
         qbo_client_secret="secret",
+        client_ip_header="do-connecting-ip",
     )
     return TestClient(create_app(settings), base_url=SITE)
 

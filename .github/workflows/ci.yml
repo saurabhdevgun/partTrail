@@ -55,6 +55,31 @@ jobs:
       # CI=true makes the API tests fail (not skip) if FastAPI is missing.
       - run: pytest --cov --cov-report=term-missing
 
+  image:
+    name: Production image (build and start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --tag parttrail:ci .
+      # Started as it would be in production (minus the secrets): the API answers, the web app
+      # is served with the security headers, OCR has French, and nothing runs as root.
+      - run: |
+          docker run --detach --name pt --publish 8080:8080 \
+            --env PARTTRAIL_ENVIRONMENT=test --env PARTTRAIL_CLIENT_IP_HEADER=do-connecting-ip \
+            parttrail:ci
+          for i in $(seq 1 30); do curl --silent --fail localhost:8080/api/health && break; sleep 2; done
+          curl --silent --fail localhost:8080/api/health
+          page=$(curl --silent --fail --header "Host: acme.parttrail.app" localhost:8080/parts)
+          echo "$page" | grep --quiet '<div id="app">'
+          curl --silent --head --header "Host: acme.parttrail.app" localhost:8080/ \
+            | grep --quiet --ignore-case "content-security-policy: default-src 'self'"
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Host: evil.example.com' localhost:8080/)" = 400
+          docker exec pt tesseract --list-langs | grep --quiet fra
+          test "$(docker exec pt id -u)" = 10001
+      - if: failure()
+        run: docker logs pt || true
+
   dependencies:
     name: Dependencies (known vulnerabilities)
     runs-on: ubuntu-latest

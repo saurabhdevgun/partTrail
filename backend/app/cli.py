@@ -109,6 +109,14 @@ def main(argv: list[str] | None = None) -> int:
         "purge-disconnected",
         help="delete QuickBooks data of companies disconnected over 30 days ago (run daily)",
     )
+    sub.add_parser(
+        "platform-login",
+        help="create the web app's own database login and print its PARTTRAIL_DATABASE_URL",
+    )
+    sub.add_parser(
+        "check-database",
+        help="rehearse creating and removing a company on the real database server",
+    )
     ev = sub.add_parser(
         "eval",
         help="score the assistant and document reading with a real AI model (costs cents)",
@@ -141,6 +149,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval":
         return _eval(args, settings)
+    if args.command == "platform-login":
+        # A secret, printed for you to paste into the web app's settings; nothing stores it.
+        print(provisioning.platform_login(settings).render_as_string(hide_password=False))
+        return 0
+    if args.command == "check-database":
+        checks = provisioning.rehearse(settings)
+        for c in checks:
+            print(
+                ("✓ " if c.problem is None else "✗ ")
+                + c.step
+                + (f": {c.problem}" if c.problem else "")
+            )
+        return 1 if any(c.problem for c in checks) else 0
 
     platform = make_engine(settings)
     databases = CompanyDatabases(settings)  # a sync holds its lock on one connection
