@@ -21,6 +21,7 @@ export type Permission =
   | "view_expenses"
   | "use_assistant"
   | "upload_documents"
+  | "post_to_quickbooks"
   | "manage_users"
   | "manage_company"
   | "view_audit_log";

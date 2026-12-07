@@ -45,6 +45,24 @@ def fault(status: int, message: str, detail: str, code: str) -> httpx.Response:
     )
 
 
+_CREATABLE = {
+    "purchase": "Purchase",
+    "bill": "Bill",
+    "invoice": "Invoice",
+    "vendor": "Vendor",
+    "customer": "Customer",
+    "item": "Item",
+}
+_REQUIRED = {
+    "Purchase": ("AccountRef", "PaymentType", "Line"),
+    "Bill": ("VendorRef", "Line"),
+    "Invoice": ("CustomerRef", "Line"),
+    "Vendor": ("DisplayName",),
+    "Customer": ("DisplayName",),
+    "Item": ("Name", "Type"),
+}
+
+
 class FakeIntuit:
     def __init__(self, redirect_uri: str = "https://parttrail.app/cb") -> None:
         self.redirect_uri = redirect_uri
@@ -58,6 +76,8 @@ class FakeIntuit:
         self.token_endpoint_down = False
         self.realm = ""  # convenience: the company a test set up
         self.cdc_since: list[datetime] = []  # changedSince of every change-sync call
+        self.created: dict[str, dict[str, Any]] = {}  # requestid -> record made (QuickBooks' guard)
+        self.writes: list[tuple[str, dict[str, Any]]] = []  # (entity, body) of every new record
 
     # -- setup --------------------------------------------------------------------------------
 
@@ -178,7 +198,33 @@ class FakeIntuit:
             return _json(200, body)
         if rest == "cdc":
             return self._cdc(company, request.url.params)
+        if request.method == "POST" and rest in _CREATABLE:
+            return self._create(company, _CREATABLE[rest], request)
         return fault(400, "ValidationFault", "Unsupported in fake", "2000")
+
+    def _create(
+        self, company: dict[str, Any], entity: str, request: httpx.Request
+    ) -> httpx.Response:
+        request_id = request.url.params.get("requestid", "")
+        if request_id in self.created:  # a repeat: the record already made, not a new one
+            return _json(200, {entity: self.created[request_id], "time": "now"})
+        body = json.loads(request.content)
+        missing = [k for k in _REQUIRED[entity] if not body.get(k)]
+        if missing:
+            return fault(400, "ValidationFault", f"Required param missing: {missing[0]}", "2020")
+        records = company["records"].setdefault(entity, [])
+        new_id = str(9000 + sum(len(v) for v in company["records"].values()))
+        record = {**body, "Id": new_id, "SyncToken": "0", "domain": "QBO"}
+        if "Line" in body:
+            total = round(sum(float(line.get("Amount", 0)) for line in body["Line"]), 2)
+            record["TotalAmt"] = total
+            if entity in ("Bill", "Invoice"):
+                record["Balance"] = total
+        record["MetaData"] = {"LastUpdatedTime": datetime.now(UTC).isoformat()}
+        records.append(record)
+        self.created[request_id] = record
+        self.writes.append((entity, body))
+        return _json(200, {entity: record, "time": "now"})
 
     def _cdc(self, company: dict[str, Any], params: Any) -> httpx.Response:
         since = datetime.fromisoformat(params["changedSince"])

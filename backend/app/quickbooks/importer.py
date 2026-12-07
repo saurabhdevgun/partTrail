@@ -75,6 +75,8 @@ class Entity:
     kind: str | None = None
     refs: tuple[Ref, ...] = ()
     lines: Lines | None = None
+    # QuickBooks' change feed (CDC) doesn't cover every kind; the rest refresh on full imports.
+    in_changes: bool = True
 
     @property
     def is_transaction(self) -> bool:
@@ -127,6 +129,15 @@ def _payment(key: str, qbo_name: str, payment_type: str) -> Entity:
 
 
 MASTER_DATA = (
+    Entity("accounts", "Account", "accounts", mapping.account, mapping.ACCOUNT_COLUMNS),
+    Entity(
+        "tax_codes",
+        "TaxCode",
+        "tax_codes",
+        mapping.tax_code,
+        mapping.TAX_CODE_COLUMNS,
+        in_changes=False,
+    ),
     Entity("customers", "Customer", "customers", mapping.customer, mapping.CUSTOMER_COLUMNS),
     Entity("vendors", "Vendor", "vendors", mapping.vendor, mapping.VENDOR_COLUMNS),
     Entity("items", "Item", "items", mapping.item, mapping.ITEM_COLUMNS),
@@ -144,6 +155,7 @@ TRANSACTIONS = (
 # Names and parts first, so transactions can link to them.
 EVERYTHING = MASTER_DATA + TRANSACTIONS
 ENTITY_KEYS = tuple(e.key for e in EVERYTHING)
+CHANGE_FEED = tuple(e for e in EVERYTHING if e.in_changes)
 
 
 @dataclass(frozen=True)

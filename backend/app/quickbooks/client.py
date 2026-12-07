@@ -155,20 +155,42 @@ class QboClient:
                 return
             start += PAGE_SIZE
 
+    def create(self, entity: str, body: dict[str, Any], request_id: str) -> dict[str, Any]:
+        """Create a record (Purchase, Bill, Invoice, Vendor, Customer, Item...).
+
+        request_id is QuickBooks' guard against doubles: sending the same id again returns the
+        record already made instead of a new one, so a retry after a timeout is safe."""
+        answer = self._send("POST", f"/{entity.lower()}", {"requestid": request_id}, json_body=body)
+        record = answer.get(entity)
+        if not isinstance(record, dict) or not record.get("Id"):
+            raise QboApiError(200, f"QuickBooks didn't return the new {entity}.")
+        return record
+
     # -- transport ---------------------------------------------------------------------------
 
     def _get(self, path: str, params: dict[str, str]) -> dict[str, Any]:
+        return self._send("GET", path, params)
+
+    def _send(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, str],
+        json_body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         refreshed = False
         token = self._token(False)
         for attempt in range(1, self._max_attempts + 1):
             self._limiter.wait()
-            self.calls["read"] += 1
+            self.calls["write" if method == "POST" else "read"] += 1
             started = time.perf_counter()
             try:
-                response = self._http.get(
+                response = self._http.request(
+                    method,
                     self._base + path,
                     params={**params, "minorversion": MINOR_VERSION},
                     headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                    json=json_body,
                     timeout=TIMEOUT,
                 )
             except httpx.HTTPError as exc:

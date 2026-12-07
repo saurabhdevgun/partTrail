@@ -21,6 +21,7 @@ class Permission(StrEnum):
     VIEW_EXPENSES = "view_expenses"  # expenses and bills
     USE_ASSISTANT = "use_assistant"  # the AI chatbot (it only sees what the role may see)
     UPLOAD_DOCUMENTS = "upload_documents"  # receipts, bills, orders, stock lists (own uploads)
+    POST_TO_QUICKBOOKS = "post_to_quickbooks"  # confirm drafts and write them to QuickBooks
     MANAGE_USERS = "manage_users"  # invite users, change roles
     MANAGE_COMPANY = "manage_company"  # QuickBooks connection, company settings
     VIEW_AUDIT_LOG = "view_audit_log"

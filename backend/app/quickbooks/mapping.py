@@ -58,6 +58,27 @@ VENDOR_COLUMNS = (
     "balance",
     "active",
 )
+ACCOUNT_COLUMNS = (
+    "qbo_id",
+    "qbo_sync_token",
+    "qbo_updated_at",
+    "name",
+    "fully_qualified_name",
+    "account_type",
+    "account_sub_type",
+    "classification",
+    "currency",
+    "active",
+)
+TAX_CODE_COLUMNS = (
+    "qbo_id",
+    "qbo_sync_token",
+    "qbo_updated_at",
+    "name",
+    "description",
+    "taxable",
+    "active",
+)
 ITEM_COLUMNS = (
     "qbo_id",
     "qbo_sync_token",
@@ -177,6 +198,37 @@ def item(record: dict[str, Any]) -> Row | None:
         purchase_cost=number(record.get("PurchaseCost")),
         qty_on_hand=number(record.get("QtyOnHand")),
         reorder_point=number(record.get("ReorderPoint")),
+    )
+    return row
+
+
+def account(record: dict[str, Any]) -> Row | None:
+    row = _common(record)
+    name = text_value(record.get("Name"), NAME_MAX)
+    if row is None or name is None:
+        return None
+    code = nested(record, "CurrencyRef", "value")
+    row.update(
+        name=name,
+        fully_qualified_name=text_value(record.get("FullyQualifiedName"), NAME_MAX),
+        account_type=text_value(record.get("AccountType"), SHORT_MAX),
+        account_sub_type=text_value(record.get("AccountSubType"), SHORT_MAX),
+        classification=text_value(record.get("Classification"), SHORT_MAX),
+        currency=code if isinstance(code, str) and _CURRENCY_RE.fullmatch(code) else None,
+    )
+    return row
+
+
+def tax_code(record: dict[str, Any]) -> Row | None:
+    row = _common(record)
+    name = text_value(record.get("Name"), NAME_MAX)
+    if row is None or name is None:
+        return None
+    taxable = record.get("Taxable")
+    row.update(
+        name=name,
+        description=text_value(record.get("Description")),
+        taxable=taxable if isinstance(taxable, bool) else None,
     )
     return row
 

@@ -56,6 +56,8 @@ export const CONNECT_RESULTS: Record<string, string> = {
 };
 
 const ENTITY_NAMES: Record<string, string> = {
+  accounts: "Accounts",
+  tax_codes: "Tax codes",
   customers: "Customers",
   vendors: "Vendors",
   items: "Parts",

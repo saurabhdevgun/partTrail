@@ -386,3 +386,43 @@ class TestRateLimiter:
         now[0] = 5.0
         limiter.wait()
         assert slept == []
+
+
+# ---------------------------------------------------------------------------------------------
+# Writing
+# ---------------------------------------------------------------------------------------------
+
+
+class TestCreate:
+    def test_a_repeated_request_id_returns_the_same_record(
+        self, fake: FakeIntuit, oauth: IntuitOAuth
+    ) -> None:
+        client, _, _ = connected(fake, oauth)
+        first = client.create("Vendor", {"DisplayName": "Axle World"}, "req-1")
+        again = client.create("Vendor", {"DisplayName": "Axle World"}, "req-1")
+        other = client.create("Vendor", {"DisplayName": "Axle World 2"}, "req-2")
+        assert first == again and first["Id"] != other["Id"]
+        assert len(fake.writes) == 2 and client.calls["write"] == 3
+        posted = [r for r in fake.requests if r.method == "POST"]
+        assert posted[0].url.params["requestid"] == "req-1"
+        assert posted[0].url.path.endswith("/vendor")
+
+    def test_a_retry_after_a_server_error_is_safe(
+        self, fake: FakeIntuit, oauth: IntuitOAuth
+    ) -> None:
+        client, slept, _ = connected(fake, oauth)
+        fake.api_script = [httpx.Response(503)]
+        made = client.create("Customer", {"DisplayName": "Lakehead"}, "req-3")
+        assert made["DisplayName"] == "Lakehead" and slept == [1.0]
+        assert len(fake.writes) == 1
+
+    def test_refusals_are_explained(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        with pytest.raises(QboApiError, match="Required param missing: VendorRef"):
+            client.create("Bill", {"Line": [{"Amount": 1}]}, "req-4")
+
+    def test_an_answer_without_the_record(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        fake.api_script = [httpx.Response(200, json={"time": "now"})]
+        with pytest.raises(QboApiError, match="didn't return the new Item"):
+            client.create("Item", {"Name": "X", "Type": "Service"}, "req-5")

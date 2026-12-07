@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -24,10 +25,13 @@ from app.auth import service
 from app.auth.permissions import Permission, can
 from app.core.keyring import TenantCipher
 from app.db.session import tenant_transaction
-from app.documents import store
+from app.documents import drafts, posting, reading, store
 from app.documents.sniff import MAX_BYTES, MIME, Unsupported, sniff
+from app.quickbooks.client import QboApiError
 
+from .ai import GatewayDep, explained_failures
 from .deps import Auth, CipherDep, EngineDep, SettingsDep, client_ip, require
+from .quickbooks import HttpDep, OAuthDep, open_client_or_explain
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 UploaderDep = Annotated[Auth, Depends(require(Permission.UPLOAD_DOCUMENTS))]
@@ -156,6 +160,219 @@ async def upload(
             read_in_background, engine, cipher, tenant_id, saved.id, settings.ocr_languages
         )
     return UploadOut(id=saved.id, status=state, duplicate=saved.duplicate)
+
+
+# ---------------------------------------------------------------------------------------------
+# Drafts and posting to QuickBooks (Day 16)
+# ---------------------------------------------------------------------------------------------
+
+
+class RefOut(BaseModel):
+    id: UUID
+    name: str
+
+
+class AccountOut(RefOut):
+    type: str | None
+
+
+class ReferenceOut(BaseModel):
+    expense_accounts: list[AccountOut]
+    payment_accounts: list[AccountOut]
+    income_accounts: list[AccountOut]
+    cogs_accounts: list[AccountOut]
+    asset_accounts: list[AccountOut]
+    tax_codes: list[RefOut]
+    vendors: list[RefOut]
+
+
+@router.get("/reference", response_model=ReferenceOut)
+def reference(auth: UploaderDep, engine: EngineDep) -> ReferenceOut:
+    """What a draft can point at: for the pick lists on the review page."""
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        accounts = conn.execute(
+            text(
+                "SELECT id, coalesce(fully_qualified_name, name) AS name, account_type AS type "
+                "FROM accounts WHERE active AND qbo_id IS NOT NULL ORDER BY 2"
+            )
+        ).all()
+        taxes = conn.execute(
+            text("SELECT id, name FROM tax_codes WHERE active AND qbo_id IS NOT NULL ORDER BY name")
+        ).all()
+        vendors = conn.execute(
+            text(
+                "SELECT id, display_name AS name FROM vendors WHERE active "
+                "ORDER BY display_name LIMIT 2000"
+            )
+        ).all()
+
+    def of(*types: str) -> list[AccountOut]:
+        return [AccountOut(id=a.id, name=a.name, type=a.type) for a in accounts if a.type in types]
+
+    return ReferenceOut(
+        expense_accounts=of(*sorted(drafts.EXPENSE_TYPES)),
+        payment_accounts=of("Bank", "Credit Card"),
+        income_accounts=of("Income", "Other Income"),
+        cogs_accounts=of("Cost of Goods Sold"),
+        asset_accounts=of("Other Current Asset"),
+        tax_codes=[RefOut(id=t.id, name=t.name) for t in taxes],
+        vendors=[RefOut(id=v.id, name=v.name) for v in vendors],
+    )
+
+
+class MakeDraftIn(BaseModel):
+    kind: drafts.Kind | None = None  # default: the first guess
+
+
+class DraftOut(BaseModel):
+    draft: dict[str, Any] | None
+    problems: list[str]
+    warnings: list[str]
+    post_status: str | None
+    qbo_type: str | None
+    qbo_ids: list[str] | None
+    posted_at: datetime | None
+    post_error: str | None
+
+
+def _draft_out(conn: Any, cipher: TenantCipher, tenant_id: UUID, doc_id: UUID) -> DraftOut:
+    draft = posting.load_draft(conn, cipher, tenant_id, doc_id)
+    known = posting.load_known(conn)
+    found = posting.state(conn, doc_id)
+    return DraftOut(
+        draft=drafts.dump(draft) if draft else None,
+        problems=drafts.check(draft, known) if draft else [],
+        warnings=drafts.warnings(draft) if draft else [],
+        post_status=found["post_status"],
+        qbo_type=found["qbo_type"],
+        qbo_ids=found["qbo_ids"],
+        posted_at=found["posted_at"],
+        post_error=found["post_error"],
+    )
+
+
+def _not_posted(found: store.Detail, engine: Any, tenant_id: UUID) -> None:
+    with tenant_transaction(engine, tenant_id) as conn:
+        status_now = posting.state(conn, found.summary.id)["post_status"]
+    if status_now in ("posted", "posting"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "It has been sent to QuickBooks already.")
+
+
+@router.post("/{doc_id}/draft", response_model=DraftOut)
+def make_draft(
+    doc_id: UUID,
+    body: MakeDraftIn,
+    request: Request,
+    auth: UploaderDep,
+    engine: EngineDep,
+    cipher: CipherDep,
+    gateway: GatewayDep,
+) -> DraftOut:
+    """The AI reads the document into a draft (one AI call). Replaces any earlier draft."""
+    found = _detail(auth, engine, cipher, doc_id)
+    if found.summary.status != "read" or found.result is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "The document hasn't been read yet.")
+    _not_posted(found, engine, auth.tenant.id)
+    kind = body.kind or found.summary.guess or ""
+    if kind not in drafts.KINDS:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Choose what this is: an expense, a bill, an invoice or new parts.",
+        )
+    with explained_failures():
+        try:
+            draft = reading.read_with_ai(
+                engine, gateway, auth.tenant.id, auth.session.user_id, kind, found.result
+            )
+        except reading.BadReading as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        posting.save_draft(conn, cipher, auth.tenant.id, doc_id, draft)
+        service.audit(
+            conn,
+            auth.tenant.id,
+            "document_drafted",
+            actor=auth.session.user_id,
+            entity="document",
+            entity_id=str(doc_id),
+            ip=client_ip(request),
+            details={"kind": kind},
+        )
+        return _draft_out(conn, cipher, auth.tenant.id, doc_id)
+
+
+@router.get("/{doc_id}/draft", response_model=DraftOut)
+def get_draft(doc_id: UUID, auth: UploaderDep, engine: EngineDep, cipher: CipherDep) -> DraftOut:
+    _detail(auth, engine, cipher, doc_id)
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        return _draft_out(conn, cipher, auth.tenant.id, doc_id)
+
+
+@router.put("/{doc_id}/draft", response_model=DraftOut)
+def edit_draft(
+    doc_id: UUID,
+    body: drafts.Draft,
+    auth: UploaderDep,
+    engine: EngineDep,
+    cipher: CipherDep,
+) -> DraftOut:
+    """Save a person's corrections. Checked again (and against QuickBooks) when posted."""
+    found = _detail(auth, engine, cipher, doc_id)
+    _not_posted(found, engine, auth.tenant.id)
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        posting.save_draft(conn, cipher, auth.tenant.id, doc_id, body)
+        return _draft_out(conn, cipher, auth.tenant.id, doc_id)
+
+
+PosterDep = Annotated[Auth, Depends(require(Permission.POST_TO_QUICKBOOKS))]
+
+
+class PostIn(BaseModel):
+    confirm: bool
+
+
+@router.post("/{doc_id}/post", response_model=DraftOut)
+def post_to_quickbooks(
+    doc_id: UUID,
+    body: PostIn,
+    request: Request,
+    auth: PosterDep,
+    engine: EngineDep,
+    cipher: CipherDep,
+    oauth: OAuthDep,
+    http: HttpDep,
+) -> Any:
+    """Write the confirmed draft to QuickBooks, once."""
+    if not body.confirm:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Confirm to send it.")
+    _detail(auth, engine, cipher, doc_id)
+    tenant_id = auth.tenant.id
+    client = open_client_or_explain(engine, cipher, oauth, http, tenant_id)
+    try:
+        posted = posting.post(engine, cipher, client, tenant_id, auth.session.user_id, doc_id)
+    except posting.CannotPost as exc:
+        return JSONResponse(
+            {"detail": "This draft isn't ready yet.", "problems": exc.problems},
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    except posting.AlreadyPosted as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "It has been sent already.") from exc
+    except posting.PostingBusy as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "It's being sent right now.") from exc
+    except QboApiError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"QuickBooks said: {exc.message}") from exc
+    with tenant_transaction(engine, tenant_id) as conn:
+        service.audit(
+            conn,
+            tenant_id,
+            "document_posted",
+            actor=auth.session.user_id,
+            entity="document",
+            entity_id=str(doc_id),
+            ip=client_ip(request),
+            details={"qbo_type": posted.qbo_type, "qbo_ids": posted.qbo_ids},
+        )
+        return _draft_out(conn, cipher, tenant_id, doc_id)
 
 
 @router.get("", response_model=list[SummaryOut])

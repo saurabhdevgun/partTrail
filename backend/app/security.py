@@ -104,6 +104,10 @@ def document_extracted_context(tenant_id: UUID, document_id: str) -> str:
     return f"documents.extracted:{tenant_id}:{document_id}"
 
 
+def document_draft_context(tenant_id: UUID, document_id: str) -> str:
+    return f"documents.draft:{tenant_id}:{document_id}"
+
+
 # Every sealed column must be listed here so key rotation can re-seal it.
 SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("users", "totp_secret_enc", "id", totp_context),
@@ -114,6 +118,7 @@ SEALED_COLUMNS: tuple[SealedColumn, ...] = (
     SealedColumn("documents", "filename_enc", "id", document_filename_context),
     SealedColumn("documents", "content_enc", "id", document_content_context),
     SealedColumn("documents", "extracted_enc", "id", document_extracted_context),
+    SealedColumn("documents", "draft_enc", "id", document_draft_context),
 )
 
 

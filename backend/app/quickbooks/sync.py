@@ -88,7 +88,7 @@ def sync_changes(engine: Engine, tenant_id: UUID, client: QboClient) -> SyncResu
                     mode = "full"
                     results += importer.import_locked(engine, tenant_id, client)
                 else:
-                    names = [entity.qbo_name for entity in importer.EVERYTHING]
+                    names = [entity.qbo_name for entity in importer.CHANGE_FEED]
                     changed = client.changes(names, since - OVERLAP)
                     if sum(len(records) for records in changed.values()) >= CDC_LIMIT:
                         mode = "full"

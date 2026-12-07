@@ -39,7 +39,15 @@ def test_every_role_has_an_entry() -> None:
 
 
 @pytest.mark.parametrize(
-    "permission", [P.VIEW_COSTS, P.VIEW_MONEY, P.VIEW_EXPENSES, P.MANAGE_USERS, P.VIEW_AUDIT_LOG]
+    "permission",
+    [
+        P.VIEW_COSTS,
+        P.VIEW_MONEY,
+        P.VIEW_EXPENSES,
+        P.MANAGE_USERS,
+        P.VIEW_AUDIT_LOG,
+        P.POST_TO_QUICKBOOKS,
+    ],
 )
 def test_sales_cannot_see_money_or_manage(permission: Permission) -> None:
     assert not can(Role.SALES, permission)

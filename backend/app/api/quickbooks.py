@@ -326,6 +326,24 @@ def import_status(auth: FullSessionDep, engine: EngineDep) -> ImportStatusOut:
     )
 
 
+def open_client_or_explain(
+    engine: Engine, cipher: TenantCipher, oauth: IntuitOAuth, http: httpx.Client, tenant_id: UUID
+) -> QboClient:
+    """A QuickBooks client, or an answer the person can act on."""
+    try:
+        return importer.open_client(engine, cipher, oauth, http, tenant_id)
+    except qbo.NotConnected as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Connect QuickBooks first.") from exc
+    except qbo.NeedsReconnect as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "QuickBooks needs to be connected again."
+        ) from exc
+    except IntuitUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "QuickBooks sign-in is not answering. Try again."
+        ) from exc
+
+
 @router.post("/import", status_code=status.HTTP_202_ACCEPTED)
 def start_import(
     request: Request,
@@ -342,18 +360,7 @@ def start_import(
     progress. The checks a person can act on (not connected, busy) answer right away.
     """
     tenant_id = auth.tenant.id
-    try:
-        client = importer.open_client(engine, cipher, oauth, http, tenant_id)
-    except qbo.NotConnected as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Connect QuickBooks first.") from exc
-    except qbo.NeedsReconnect as exc:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "QuickBooks needs to be connected again."
-        ) from exc
-    except IntuitUnavailable as exc:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "QuickBooks sign-in is not answering. Try again."
-        ) from exc
+    client = open_client_or_explain(engine, cipher, oauth, http, tenant_id)
     if importer.is_running(engine, tenant_id):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "An import is already running for this company."

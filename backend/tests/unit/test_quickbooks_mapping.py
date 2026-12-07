@@ -486,3 +486,34 @@ class TestPayment:
 @pytest.mark.parametrize("value", ["2026-02-30", "soon", None, 3])
 def test_bad_days(value: object) -> None:
     assert mapping.day(value) is None
+
+
+def test_accounts_and_tax_codes() -> None:
+    account = mapping.account(
+        {
+            "Id": "71",
+            "Name": "Fuel",
+            "FullyQualifiedName": "Vehicle:Fuel",
+            "AccountType": "Expense",
+            "AccountSubType": "Auto",
+            "Classification": "Expense",
+            "CurrencyRef": {"value": "CAD"},
+            "Active": True,
+        }
+    )
+    assert account is not None
+    assert (account["name"], account["fully_qualified_name"], account["currency"]) == (
+        "Fuel",
+        "Vehicle:Fuel",
+        "CAD",
+    )
+    assert (
+        mapping.account({"Id": "1", "Name": "X", "CurrencyRef": {"value": "cad"}})["currency"]
+        is None
+    )
+    assert mapping.account({"Id": "1"}) is None
+    assert mapping.account({"Name": "No id"}) is None
+    tax = mapping.tax_code({"Id": "13", "Name": "HST ON", "Taxable": True})
+    assert tax is not None and tax["taxable"] is True and tax["active"] is True
+    assert mapping.tax_code({"Id": "2", "Name": "Exempt", "Taxable": "yes"})["taxable"] is None
+    assert mapping.tax_code({"Id": "2"}) is None
