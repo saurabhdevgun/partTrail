@@ -1,6 +1,7 @@
 /** Joining a company from an invitation link (…/accept-invite#token=…). */
 import { useState } from "preact/hooks";
 import { Button, Field, INPUT, Notice } from "../components/ui";
+import { useOnce } from "../lib/once";
 import { ApiError, api } from "../lib/api";
 
 interface AcceptOut {
@@ -20,9 +21,14 @@ export function AcceptInvite(props: { onJoined: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const submit = async (event: Event) => {
+  const once = useOnce();
+  const submit = (event: Event) => {
     event.preventDefault();
     if (!token) return;
+    void once(join);
+  };
+
+  const join = async () => {
     setBusy(true);
     setError(null);
     try {
@@ -76,7 +82,7 @@ export function AcceptInvite(props: { onJoined: () => void }) {
               />
             </Field>
             {error && <Notice>{error}</Notice>}
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" busy={busy}>
               {busy ? "Joining…" : "Join"}
             </Button>
           </form>

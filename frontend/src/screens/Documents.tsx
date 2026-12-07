@@ -1,11 +1,12 @@
 /** Receipts & bills: upload files, then see each one read and waiting for review. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PageTitle, Shell } from "../components/Shell";
-import { Card, Empty, Icon, Loading, Notice, Pill, type Tone } from "../components/ui";
+import { Card, Empty, Icon, Loading, Notice, Pill, Spinner, type Tone } from "../components/ui";
+import { useOnce } from "../lib/once";
 import { ApiError, uploadFile } from "../lib/api";
 import { useApi } from "../lib/hooks";
 import { Link } from "../lib/router";
-import { ACCEPT } from "./Ask";
+import { ACCEPT, fileProblem, MAX_FILES } from "../lib/files";
 
 export interface DocumentSummary {
   id: string;
@@ -29,6 +30,7 @@ export const GUESSES: Record<string, string> = {
 };
 
 export const POLL_MS = 2000;
+
 
 export function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -64,6 +66,8 @@ export function Documents() {
   const list = useApi<DocumentSummary[]>("/api/documents");
   const [uploads, setUploads] = useState<Uploaded[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; of: number } | null>(null);
+  const once = useOnce();
   const picker = useRef<HTMLInputElement>(null);
 
   const busy = list.data?.some((d) => d.status === "received" || d.status === "reading") ?? false;
@@ -73,9 +77,26 @@ export function Documents() {
     return () => clearTimeout(timer);
   }, [busy, list.data]);
 
-  const send = async (files: FileList | File[] | null | undefined) => {
-    if (!files) return;
-    for (const file of Array.from(files)) {
+  const send = (files: FileList | File[] | null | undefined) => once(() => sendNow(files));
+
+  const sendNow = async (files: FileList | File[] | null | undefined) => {
+    const all = Array.from(files ?? []);
+    if (all.length === 0) return;
+    const chosen = all.slice(0, MAX_FILES);
+    if (all.length > MAX_FILES) {
+      setUploads((done) => [
+        ...done,
+        { name: `${all.length - MAX_FILES} more files`, error: `Up to ${MAX_FILES} files at a time. Add the rest after these.` },
+      ]);
+    }
+    setProgress({ done: 0, of: chosen.length });
+    for (const [n, file] of chosen.entries()) {
+      setProgress({ done: n, of: chosen.length });
+      const problem = fileProblem(file);
+      if (problem) {
+        setUploads((done) => [...done, { name: file.name, error: problem }]);
+        continue;
+      }
       try {
         const made = await uploadFile<{ id: string; duplicate: boolean }>("/api/documents", file);
         setUploads((all) => [...all, { name: file.name, id: made.id, duplicate: made.duplicate }]);
@@ -84,6 +105,7 @@ export function Documents() {
         setUploads((all) => [...all, { name: file.name, error }]);
       }
     }
+    setProgress(null);
     list.reload();
   };
 
@@ -103,6 +125,7 @@ export function Documents() {
           setDragging(false);
           void send(e.dataTransfer?.files);
         }}
+        aria-busy={progress !== null || undefined}
       >
         <Icon name="upload" size={28} class="text-muted" />
         <p>Drop receipts, bills, invoices or parts lists here</p>
@@ -112,6 +135,7 @@ export function Documents() {
           type="file"
           multiple
           accept={ACCEPT}
+          disabled={progress !== null}
           class="sr-only"
           onChange={(e) => {
             const input = e.target as HTMLInputElement;
@@ -122,10 +146,15 @@ export function Documents() {
         />
         <label
           for="files"
-          class="inline-flex items-center gap-2 rounded-xl px-4 min-h-11 font-semibold bg-ink text-white cursor-pointer"
+          class={`inline-flex items-center gap-2 rounded-xl px-4 min-h-11 font-semibold bg-ink text-white ${progress ? "opacity-60 cursor-wait" : "cursor-pointer"}`}
         >
           Choose files
         </label>
+        {progress && (
+          <p role="status" class="flex items-center gap-2 text-[15px]">
+            <Spinner /> Uploading {progress.done + 1} of {progress.of}…
+          </p>
+        )}
         <p class="text-sm text-muted">Photos (JPEG, PNG, WebP, TIFF), PDF, Excel or CSV · up to 15 MB each</p>
       </div>
 

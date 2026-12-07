@@ -44,7 +44,7 @@ RECORDS: dict[str, list[Any]] = {
     "Vendor": [{"Id": "56", "DisplayName": "Esso Fuel"}],
     "Customer": [{"Id": "58", "DisplayName": "Ridgeway Haulage"}],
     "Item": [{"Id": "11", "Name": "Brake chamber", "Sku": "BC-3030", "Type": "Inventory",
-              "UnitPrice": 89.5}],
+              "UnitPrice": 89.5, "TrackQtyOnHand": True, "QtyOnHand": 10}],
 }  # fmt: skip
 
 EXPENSE_FORM = {
@@ -101,6 +101,14 @@ def make_draft(
 
 def post(who: SignedIn, doc_id: str) -> httpx.Response:
     return who.client.post(f"{DOCS}/{doc_id}/post", json={"confirm": True}, headers=who.headers)
+
+
+def stock(company: Company, part_number: str) -> float:
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
+        found = conn.execute(
+            text("SELECT qty_on_hand FROM items WHERE part_number = :p"), {"p": part_number}
+        ).scalar_one()
+    return float(found)
 
 
 def ids(company: Company, table: str, column: str, value: str) -> str:
@@ -191,6 +199,7 @@ def test_a_bill_from_a_new_supplier_with_a_part_line(
     assert vendor_body == {"DisplayName": "Brand New Supply"}
     assert bill_body["Line"][1]["ItemBasedExpenseLineDetail"]["ItemRef"] == {"value": "11"}
     assert ids(company, "vendors", "display_name", "Brand New Supply")  # written through
+    assert stock(company, "BC-3030") == 14  # bought 4: QuickBooks raised it, and so did we
 
 
 def test_an_order_becomes_an_invoice_drafted_by_sales_posted_by_the_owner(
@@ -211,6 +220,7 @@ def test_an_order_becomes_an_invoice_drafted_by_sales_posted_by_the_owner(
     result = post(owner, doc_id).json()
     assert result["qbo_type"] == "Invoice"
     assert intuit.writes[-1][1]["CustomerRef"] == {"value": "58"}
+    assert stock(company, "BC-3030") == 8  # sold 2: our copy shows it straight away
 
 
 def test_a_stock_list_adds_only_new_parts(
@@ -404,3 +414,39 @@ def test_pick_lists_for_a_company_without_accounts(company: Company) -> None:
         lists = reading.load_lists(conn)
     assert lists.inventory_defaults == {"income": None, "expense": None, "asset": None}
     assert lists.expense_accounts == {} and lists.home_currency == "CAD"
+
+
+def test_a_stock_refresh_that_fails_leaves_the_post_in_place(
+    owner: SignedIn, company: Company, models: FakeModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_id = upload(owner, b"PO-9 Ridgeway Haulage\nBC-3030,1,89.50\n", "order.csv")
+    form = {
+        "customer": "[CUSTOMER_1]",
+        "date": "2026-12-01",
+        "lines": [{"part_number": "BC-3030", "qty": 1, "unit_price": 89.5, "tax_code": "HST ON"}],
+    }
+    make_draft(owner, models, doc_id, form, "invoice")
+
+    def down(*_a: object) -> None:
+        raise httpx.ConnectError("QuickBooks went away")
+
+    monkeypatch.setattr("app.quickbooks.client.QboClient.items", down)
+    result = post(owner, doc_id).json()
+    assert result["post_status"] == "posted"
+    assert stock(company, "BC-3030") == 10  # not yet: the next sync brings it in line
+
+
+def test_selling_more_than_in_stock_is_flagged_before_posting(
+    owner: SignedIn, models: FakeModels
+) -> None:
+    doc_id = upload(owner, b"PO-10 Ridgeway Haulage\nBC-3030,12,89.50\n", "big-order.csv")
+    form = {
+        "customer": "[CUSTOMER_1]",
+        "date": "2026-12-01",
+        "lines": [{"part_number": "BC-3030", "qty": 12, "unit_price": 89.5, "tax_code": "HST ON"}],
+    }
+    body = make_draft(owner, models, doc_id, form, "invoice")
+    assert body["problems"] == []
+    assert body["warnings"] == [
+        "Line 1: this sells 12 but only 10 are in stock. QuickBooks will show a count below 0."
+    ]

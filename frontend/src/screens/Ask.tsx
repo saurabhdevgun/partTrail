@@ -1,7 +1,9 @@
 /** Ask PartTrail: questions about the company's own data, answered from it. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PageTitle, Shell } from "../components/Shell";
-import { Button, Icon, INPUT, Notice } from "../components/ui";
+import { Button, Icon, INPUT, Notice, Spinner } from "../components/ui";
+import { useOnce } from "../lib/once";
+import { ACCEPT, fileProblem } from "../lib/files";
 import { ApiError, api, uploadFile } from "../lib/api";
 import { useSession } from "../lib/auth";
 import { useApi } from "../lib/hooks";
@@ -47,7 +49,6 @@ export const SUGGESTIONS = [
 
 const ROWS_SHOWN = 50;
 const HISTORY_TURNS = 6;
-export const ACCEPT = "image/jpeg,image/png,image/webp,image/tiff,application/pdf,.xlsx,.csv";
 
 function Answer({ reply }: { reply: AskReply }) {
   if (reply.route !== "data" && reply.route !== "help") {
@@ -130,6 +131,8 @@ export function Ask() {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const once = useOnce();
   const end = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
@@ -137,9 +140,11 @@ export function Ask() {
     end.current?.scrollIntoView?.({ block: "end" });
   }, [turns]);
 
-  const ask = async (text: string) => {
+  const ask = (text: string) => once(() => askNow(text));
+
+  const askNow = async (text: string) => {
     const asked = text.trim();
-    if (!asked || busy) return;
+    if (!asked) return;
     const history = turns
       .filter((t) => t.reply)
       .slice(-HISTORY_TURNS)
@@ -164,16 +169,25 @@ export function Ask() {
     }
   };
 
-  const attach = async (file: File | undefined) => {
-    if (!file) return;
-    setUploadError(null);
-    try {
-      const made = await uploadFile<{ id: string }>("/api/documents", file);
-      navigate(`/documents/${made.id}`);
-    } catch (reason) {
-      setUploadError(reason instanceof ApiError ? reason.message : "The upload didn't work.");
-    }
-  };
+  const attach = (file: File | undefined) =>
+    once(async () => {
+      if (!file) return;
+      const problem = fileProblem(file);
+      if (problem) {
+        setUploadError(problem);
+        return;
+      }
+      setUploadError(null);
+      setUploading(true);
+      try {
+        const made = await uploadFile<{ id: string }>("/api/documents", file);
+        navigate(`/documents/${made.id}`);
+      } catch (reason) {
+        setUploadError(reason instanceof ApiError ? reason.message : "The upload didn't work.");
+      } finally {
+        setUploading(false);
+      }
+    });
 
   return (
     <Shell section="ask">
@@ -202,8 +216,8 @@ export function Ask() {
             </div>
           ))}
           {busy && (
-            <p role="status" class="text-muted">
-              Working it out…
+            <p role="status" class="text-muted flex items-center gap-2">
+              <Spinner /> Working it out…
             </p>
           )}
         </div>
@@ -214,6 +228,7 @@ export function Ask() {
               <button
                 key={suggestion}
                 type="button"
+                disabled={busy}
                 onClick={() => void ask(suggestion)}
                 class="text-sm text-[#374151] bg-white border border-line rounded-full px-3.5 min-h-10 hover:bg-canvas"
               >
@@ -253,10 +268,10 @@ export function Ask() {
                   aria-label="Attach a receipt, PDF, Excel or CSV file"
                   onChange={(e) => void attach((e.target as HTMLInputElement).files?.[0])}
                 />
-                <Button kind="secondary" onClick={() => picker.current?.click()}>
-                  <Icon name="attach" size={18} />
-                  <span class="hidden sm:inline">Attach receipt, PDF, Excel or CSV</span>
-                  <span class="sm:hidden">Attach</span>
+                <Button kind="secondary" busy={uploading} disabled={busy} onClick={() => picker.current?.click()}>
+                  {!uploading && <Icon name="attach" size={18} />}
+                  <span class="hidden sm:inline">{uploading ? "Uploading…" : "Attach receipt, PDF, Excel or CSV"}</span>
+                  <span class="sm:hidden">{uploading ? "Uploading…" : "Attach"}</span>
                 </Button>
               </>
             ) : (
@@ -265,10 +280,11 @@ export function Ask() {
             <button
               type="submit"
               aria-label="Send"
+              aria-busy={busy || undefined}
               disabled={busy || !question.trim()}
               class="w-11 h-11 rounded-xl bg-accent text-white grid place-items-center disabled:opacity-50"
             >
-              <Icon name="send" />
+              {busy ? <Spinner /> : <Icon name="send" />}
             </button>
           </div>
         </form>

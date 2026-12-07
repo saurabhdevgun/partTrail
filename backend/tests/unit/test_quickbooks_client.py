@@ -426,3 +426,23 @@ class TestCreate:
         fake.api_script = [httpx.Response(200, json={"time": "now"})]
         with pytest.raises(QboApiError, match="didn't return the new Item"):
             client.create("Item", {"Name": "X", "Type": "Service"}, "req-5")
+
+
+class TestItems:
+    def test_reads_just_these_items(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        found = client.items(["12", "7", "12"])
+        assert sorted(r["Id"] for r in found) == ["12", "7"]
+        query = fake.requests[-1].url.params["query"]
+        assert query == "SELECT * FROM Item WHERE Id IN ('12', '7') STARTPOSITION 1 MAXRESULTS 2"
+
+    def test_nothing_asked_nothing_sent(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        before = len(fake.requests)
+        assert client.items([]) == []
+        assert len(fake.requests) == before
+
+    def test_only_digits_reach_the_query(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        with pytest.raises(ValueError, match="digits"):
+            client.items(["1') OR ('1'='1"])

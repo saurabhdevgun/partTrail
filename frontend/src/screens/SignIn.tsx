@@ -1,6 +1,7 @@
 /** Signing in: password, then the 6-digit code from an authenticator app, or setting one up. */
 import { useEffect, useState } from "preact/hooks";
 import { Button, Field, INPUT, Notice } from "../components/ui";
+import { useOnce } from "../lib/once";
 import { ApiError, api } from "../lib/api";
 
 type Step = "password" | "code" | "setup";
@@ -33,17 +34,19 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function run(work: () => Promise<void>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await work();
-    } catch (reason) {
-      setError(reason instanceof ApiError ? reason.message : "Something went wrong.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const once = useOnce();
+  const run = (work: () => Promise<void>) =>
+    once(async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        await work();
+      } catch (reason) {
+        setError(reason instanceof ApiError ? reason.message : "Something went wrong.");
+      } finally {
+        setBusy(false);
+      }
+    });
 
   async function moveOn(result: LoginOut) {
     const next = NEXT_STEP[result.status];
@@ -118,7 +121,7 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
                 />
               </Field>
               {error && <Notice>{error}</Notice>}
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" busy={busy}>
                 {busy ? "Signing in…" : "Sign in"}
               </Button>
             </form>
@@ -169,7 +172,7 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
                 />
               </Field>
               {error && <Notice>{error}</Notice>}
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" busy={busy}>
                 {busy ? "Checking…" : "Continue"}
               </Button>
             </form>

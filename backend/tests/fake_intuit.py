@@ -24,6 +24,7 @@ CLIENT_SECRET = "test-secret"  # noqa: S105 - fake
 _API = re.compile(r"^/v3/company/(?P<realm>[^/]+)/(?P<rest>.+)$")
 _QUERY = re.compile(
     r"SELECT \* FROM (?P<entity>\w+)(?P<all> WHERE Active IN \(true, false\))?"
+    r"(?: WHERE Id IN \((?P<ids>[^)]*)\))?"
     r" STARTPOSITION (?P<start>\d+) MAXRESULTS (?P<max>\d+)$"
 )
 
@@ -190,7 +191,10 @@ class FakeIntuit:
             if not found:
                 return fault(400, "QueryParserError", "Bad query", "4000")
             records = company["records"].get(found["entity"], [])
-            if not found["all"]:  # like QuickBooks: inactive names only when asked for
+            if found["ids"] is not None:
+                wanted = {i.strip().strip("'") for i in found["ids"].split(",")}
+                records = [r for r in records if r.get("Id") in wanted]
+            elif not found["all"]:  # like QuickBooks: inactive names only when asked for
                 records = [r for r in records if r.get("Active", True) is not False]
             start, size = int(found["start"]), int(found["max"])
             page = records[start - 1 : start - 1 + size]
@@ -222,9 +226,26 @@ class FakeIntuit:
                 record["Balance"] = total
         record["MetaData"] = {"LastUpdatedTime": datetime.now(UTC).isoformat()}
         records.append(record)
+        self._move_stock(company, entity, body)
         self.created[request_id] = record
         self.writes.append((entity, body))
         return _json(200, {entity: record, "time": "now"})
+
+    @staticmethod
+    def _move_stock(company: dict[str, Any], entity: str, body: dict[str, Any]) -> None:
+        """Like QuickBooks: selling an inventory part lowers its count, buying one raises it."""
+        detail, sign = {"Invoice": ("SalesItemLineDetail", -1),
+                        "Bill": ("ItemBasedExpenseLineDetail", 1)}.get(entity, ("", 0))  # fmt: skip
+        items = {r["Id"]: r for r in company["records"].get("Item", [])}
+        for line in body.get("Line", []):
+            ref = (line.get(detail) or {}).get("ItemRef", {}).get("value")
+            item = items.get(ref)
+            if item is None or not item.get("TrackQtyOnHand"):
+                continue
+            qty = float((line.get(detail) or {}).get("Qty", 0))
+            item["QtyOnHand"] = float(item.get("QtyOnHand", 0)) + sign * qty
+            item["SyncToken"] = str(int(item.get("SyncToken", "0")) + 1)
+            item["MetaData"] = {"LastUpdatedTime": datetime.now(UTC).isoformat()}
 
     def _cdc(self, company: dict[str, Any], params: Any) -> httpx.Response:
         since = datetime.fromisoformat(params["changedSince"])

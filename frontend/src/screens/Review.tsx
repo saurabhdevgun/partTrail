@@ -7,6 +7,7 @@ import { ApiError, api, fetchBlob } from "../lib/api";
 import { useSession } from "../lib/auth";
 import { blank, type Draft, type DraftOut, type Kind, KINDS, type Reference } from "../lib/drafts";
 import { useApi } from "../lib/hooks";
+import { useOnce } from "../lib/once";
 import { Link, navigate } from "../lib/router";
 import { type DocumentSummary, GUESSES, POLL_MS, size, statusPill } from "./Documents";
 
@@ -165,20 +166,22 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
       .catch((reason: unknown) => setError(message(reason)));
   }, [doc.id]);
 
-  const run = async (label: string, work: () => Promise<void>) => {
-    setBusy(label);
-    setError(null);
-    setSaved(false);
-    try {
-      await work();
-    } catch (reason) {
-      setError(message(reason));
-      const body = reason instanceof ApiError ? (reason.body as { problems?: string[] } | null) : null;
-      if (body?.problems && out) setOut({ ...out, problems: body.problems });
-    } finally {
-      setBusy(null);
-    }
-  };
+  const once = useOnce();
+  const run = (label: string, work: () => Promise<void>) =>
+    once(async () => {
+      setBusy(label);
+      setError(null);
+      setSaved(false);
+      try {
+        await work();
+      } catch (reason) {
+        setError(message(reason));
+        const body = reason instanceof ApiError ? (reason.body as { problems?: string[] } | null) : null;
+        if (body?.problems && out) setOut({ ...out, problems: body.problems });
+      } finally {
+        setBusy(null);
+      }
+    });
 
   const save = async (which: Draft) => {
     take(await api<DraftOut>(`/api/documents/${doc.id}/draft`, { method: "PUT", body: which }));
@@ -202,7 +205,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
         value={kind}
         options={KINDS}
         onChange={(next) => {
-          if (posted) return;
+          if (posted || busy !== null) return;
           setKind(next);
           if (draft && draft.kind !== next) {
             setDraft(blank(next, draft));
@@ -220,6 +223,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
           </p>
           <div class="flex flex-wrap gap-2">
             <Button
+              busy={busy === "ai"}
               disabled={busy !== null}
               onClick={() =>
                 void run("ai", async () =>
@@ -229,7 +233,12 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
             >
               {busy === "ai" ? "Reading with AI…" : "Fill it in with AI"}
             </Button>
-            <Button kind="secondary" disabled={busy !== null} onClick={() => void run("blank", () => save(blank(kind)))}>
+            <Button
+              kind="secondary"
+              busy={busy === "blank"}
+              disabled={busy !== null}
+              onClick={() => void run("blank", () => save(blank(kind)))}
+            >
               I'll fill it in myself
             </Button>
           </div>
@@ -280,6 +289,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
           {can("post_to_quickbooks") ? (
             <Button
               class="flex-1 basis-[200px]"
+              busy={busy === "post"}
               disabled={busy !== null || (!dirty && out.problems.length > 0)}
               onClick={() =>
                 void run("post", async () => {
@@ -301,6 +311,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
           )}
           <Button
             kind="secondary"
+            busy={busy === "save"}
             disabled={busy !== null || !dirty}
             onClick={() =>
               void run("save", async () => {
@@ -321,6 +332,8 @@ export function Review({ id }: { id: string }) {
   const detail = useApi<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`);
   const [confirming, setConfirming] = useState(false);
   const [sent, setSent] = useState(false);
+  const [working, setWorking] = useState<"discard" | "read" | null>(null);
+  const once = useOnce();
   const [error, setError] = useState<string | null>(null);
   const doc = detail.data;
   const reading = doc?.status === "received" || doc?.status === "reading";
@@ -331,23 +344,30 @@ export function Review({ id }: { id: string }) {
     return () => clearTimeout(timer);
   }, [reading, doc]);
 
-  const discard = async () => {
-    try {
+  const act = (name: "discard" | "read", work: () => Promise<void>) =>
+    once(async () => {
+      setWorking(name);
+      setError(null);
+      try {
+        await work();
+      } catch (reason) {
+        setError(message(reason));
+      } finally {
+        setWorking(null);
+      }
+    });
+
+  const discard = () =>
+    act("discard", async () => {
       await api(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
       navigate("/documents");
-    } catch (reason) {
-      setError(message(reason));
-    }
-  };
+    });
 
-  const readAgain = async () => {
-    try {
+  const readAgain = () =>
+    act("read", async () => {
       await api(`/api/documents/${encodeURIComponent(id)}/read`, { method: "POST" });
       detail.reload();
-    } catch (reason) {
-      setError(message(reason));
-    }
-  };
+    });
 
   return (
     <Shell section="documents">
@@ -364,7 +384,7 @@ export function Review({ id }: { id: string }) {
           {doc.status === "failed" && (
             <Notice>
               {doc.error ?? "We couldn't read this file."}{" "}
-              <Button kind="quiet" onClick={() => void readAgain()}>
+              <Button kind="quiet" busy={working === "read"} onClick={() => void readAgain()}>
                 Try reading it again
               </Button>
             </Notice>
@@ -385,10 +405,10 @@ export function Review({ id }: { id: string }) {
               {confirming ? (
                 <>
                   <span>Discard this upload and its draft?</span>
-                  <Button kind="secondary" onClick={() => void discard()}>
-                    Yes, discard
+                  <Button kind="secondary" busy={working === "discard"} onClick={() => void discard()}>
+                    {working === "discard" ? "Discarding…" : "Yes, discard"}
                   </Button>
-                  <Button kind="quiet" onClick={() => setConfirming(false)}>
+                  <Button kind="quiet" disabled={working === "discard"} onClick={() => setConfirming(false)}>
                     Keep it
                   </Button>
                 </>

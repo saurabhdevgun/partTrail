@@ -108,6 +108,18 @@ class QboClient:
                 return value
         return []
 
+    def items(self, ids: list[str]) -> list[dict[str, Any]]:
+        """The current records of these items, for their stock counts after a sale or purchase."""
+        wanted = sorted(set(ids))
+        if not wanted:
+            return []
+        if not all(i.isdigit() for i in wanted):
+            raise ValueError("QuickBooks item ids are digits")
+        listed = ", ".join(f"'{i}'" for i in wanted)
+        statement = f"SELECT * FROM Item WHERE Id IN ({listed})"  # noqa: S608 - digits only
+        found = self.query(statement, max_results=len(wanted))
+        return [r for r in found if isinstance(r, dict)]
+
     def changes(self, entities: list[str], since: datetime) -> dict[str, list[dict[str, Any]]]:
         """Records of these types changed since a moment (change data capture, CDC).
 

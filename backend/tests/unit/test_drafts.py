@@ -324,3 +324,98 @@ def test_an_unchecked_draft_cannot_become_a_record() -> None:
 
 def test_ids_are_uuids() -> None:
     assert isinstance(expense().vendor.id, UUID)
+
+
+# ---------------------------------------------------------------------------------------------
+# Stock, and the edges of every limit
+# ---------------------------------------------------------------------------------------------
+
+
+def sale(*lines: tuple[UUID | None, str]) -> InvoiceDraft:
+    return InvoiceDraft(
+        date=date(2026, 12, 1),
+        customer=Party(id=CUSTOMER),
+        item_lines=[ItemLine(item_id=i, qty=Decimal(q), unit_price=Decimal(1)) for i, q in lines],
+    )
+
+
+def test_selling_more_than_is_in_stock_warns_but_does_not_block() -> None:
+    other = uuid4()
+    k = known(tax=False)
+    k.stock = {PART: Decimal("3.0000"), other: Decimal("0")}
+    k.items[other] = "12"
+    assert drafts.warnings(sale((PART, "3")), k) == []  # exactly what's there: fine
+    over = sale((PART, "2"), (None, "9"), (PART, "2"), (other, "1"))  # 2 + 2 > 3, and none of other
+    assert drafts.warnings(over, k) == [
+        "Line 1: this sells 4 but only 3 are in stock. QuickBooks will show a count below 0.",
+        "Line 4: this sells 1 but only 0 are in stock. QuickBooks will show a count below 0.",
+    ]
+    assert drafts.check(over.model_copy(update={"item_lines": over.item_lines[:1]}), k) == []
+    assert drafts.warnings(over) == []  # without the counts, nothing to compare
+    unknown_count = known()  # a service part, or a part whose count we don't have
+    assert drafts.warnings(sale((PART, "500")), unknown_count) == []
+
+
+def test_zero_and_negative_quantities_are_problems_not_stock_warnings() -> None:
+    k = known(tax=False)
+    k.stock = {PART: Decimal("1")}
+    for qty in ("0", "-2"):
+        draft = sale((PART, qty))
+        assert drafts.warnings(draft, k) == []
+        assert drafts.check(draft, k) == ["Line 1: the quantity must be more than 0."]
+
+
+LINE = {"amount": "1"}
+PART_ROW = {"name": "x"}
+
+
+@pytest.mark.parametrize(
+    ("draft", "ok"),
+    [
+        ({"kind": "expense", "lines": [LINE] * 100}, True),
+        ({"kind": "expense", "lines": [LINE] * 101}, False),
+        ({"kind": "inventory", "parts": [PART_ROW] * 200}, True),
+        ({"kind": "inventory", "parts": [PART_ROW] * 201}, False),
+        ({"kind": "expense", "doc_number": "x" * 21}, True),
+        ({"kind": "expense", "memo": "x" * 1000}, True),
+        ({"kind": "expense", "memo": "x" * 1001}, False),
+        ({"kind": "expense", "vendor": {"name": "x" * 100}}, True),
+        ({"kind": "expense", "vendor": {"name": "x" * 101}}, False),
+        ({"kind": "expense", "lines": [{"amount": "1000000000000"}]}, True),
+        ({"kind": "expense", "lines": [{"amount": "1000000000000.01"}]}, False),
+        ({"kind": "expense", "lines": [{"amount": "-1000000000000"}]}, True),
+        ({"kind": "expense", "lines": [{"amount": "-1000000000000.01"}]}, False),
+        ({"kind": "expense", "lines": [{"amount": "0.01"}]}, True),
+        ({"kind": "expense", "lines": [{"amount": "NaN"}]}, False),
+        ({"kind": "expense", "lines": [{"amount": "Infinity"}]}, False),
+        ({"kind": "expense", "lines": [{"amount": "12,50"}]}, False),
+        ({"kind": "expense", "lines": [{"amount": ""}]}, False),
+        ({"kind": "expense", "lines": [{"amount": None}]}, False),
+        ({"kind": "invoice", "item_lines": [{"qty": "1000000000"}]}, True),
+        ({"kind": "invoice", "item_lines": [{"qty": "1000000000.0001"}]}, False),
+        ({"kind": "invoice", "item_lines": [{"qty": "0.0001", "unit_price": "0.0001"}]}, True),
+        ({"kind": "invoice", "item_lines": [{"qty": "0.00001"}]}, False),
+        ({"kind": "invoice", "item_lines": [{"unit_price": "1.12345"}]}, False),
+        ({"kind": "expense", "date": "2026-02-29"}, False),  # not a leap year
+        ({"kind": "expense", "date": "2028-02-29"}, True),
+        ({"kind": "expense", "date": "yesterday"}, False),
+        ({"kind": "expense", "payment_type": "Bitcoin"}, False),
+        ({"kind": "expense", "vendor": {"id": "not-a-uuid"}}, False),
+        ({"kind": "inventory", "parts": [{"name": "x", "type": "bundle"}]}, False),
+        ({}, False),
+        ({"kind": None}, False),
+    ],
+)
+def test_limits_are_exact(draft: dict[str, object], ok: bool) -> None:
+    if ok:
+        drafts.parse(draft)
+    else:
+        with pytest.raises(ValidationError):
+            drafts.parse(draft)
+
+
+def test_far_future_and_past_dates_are_flagged_not_refused() -> None:
+    future = expense(date=date.today() + timedelta(days=1))
+    assert "The date is in the future." in drafts.warnings(future)
+    assert drafts.warnings(expense(date=date.today())) == []
+    assert drafts.check(expense(date=date(1900, 1, 1)), known()) == []

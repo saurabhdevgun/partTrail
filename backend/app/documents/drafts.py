@@ -147,6 +147,7 @@ class Known:
     accounts: dict[UUID, str | None] = field(default_factory=dict)
     account_types: dict[UUID, str] = field(default_factory=dict)
     tax_codes: dict[UUID, str | None] = field(default_factory=dict)
+    stock: dict[UUID, Decimal] = field(default_factory=dict)  # inventory parts' count on hand
 
     @property
     def uses_tax_codes(self) -> bool:
@@ -269,9 +270,13 @@ def lines_total(draft: ExpenseDraft | BillDraft | InvoiceDraft) -> Decimal:
     return total
 
 
-def warnings(draft: ExpenseDraft | BillDraft | InvoiceDraft | InventoryDraft) -> list[str]:
+def warnings(
+    draft: ExpenseDraft | BillDraft | InvoiceDraft | InventoryDraft, known: Known | None = None
+) -> list[str]:
     """What looks odd but may be right: shown, never blocking."""
     found: list[str] = []
+    if isinstance(draft, InvoiceDraft) and known is not None:
+        found += _short_of_stock(draft, known)
     if isinstance(draft, InventoryDraft):
         skipped = sum(1 for p in draft.parts if p.existing_item_id is not None)
         if skipped:
@@ -286,6 +291,26 @@ def warnings(draft: ExpenseDraft | BillDraft | InvoiceDraft | InventoryDraft) ->
             )
     if draft.date is not None and draft.date > dt.date.today():
         found.append("The date is in the future.")
+    return found
+
+
+def _short_of_stock(draft: InvoiceDraft, known: Known) -> list[str]:
+    """Selling more than is on hand. QuickBooks allows it (the count goes below 0), so this
+    warns rather than blocks: the parts may have arrived and not been entered yet."""
+    selling: dict[UUID, Decimal] = {}
+    first_line: dict[UUID, int] = {}
+    for n, line in enumerate(draft.item_lines, start=1):
+        if line.item_id is not None and line.qty > 0:
+            selling[line.item_id] = selling.get(line.item_id, Decimal("0")) + line.qty
+            first_line.setdefault(line.item_id, n)
+    found = []
+    for item_id, qty in selling.items():
+        on_hand = known.stock.get(item_id)
+        if on_hand is not None and qty > on_hand:
+            found.append(
+                f"Line {first_line[item_id]}: this sells {qty.normalize():f} but only "
+                f"{on_hand.normalize():f} are in stock. QuickBooks will show a count below 0."
+            )
     return found
 
 

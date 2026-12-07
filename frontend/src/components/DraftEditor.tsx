@@ -262,6 +262,8 @@ function ItemLines(props: {
   onChange: (lines: ItemLine[]) => void;
   disabled: boolean;
   legend: string;
+  /** Numbering continues after the account lines, as the server counts them in its problems. */
+  first: number;
 }) {
   const { lines, reference, disabled } = props;
   return (
@@ -269,7 +271,7 @@ function ItemLines(props: {
       <legend class="text-sm font-medium text-[#374151] mb-1">{props.legend}</legend>
       {lines.map((line, i) => {
         const set = (change: Partial<ItemLine>) => props.onChange(replaceAt(lines, i, { ...line, ...change }));
-        const n = i + 1;
+        const n = i + props.first;
         return (
           <div key={i} class="flex flex-col gap-2 border border-[#f0f0f3] rounded-xl p-2">
             <SearchPick<PartsFound>
@@ -531,6 +533,7 @@ export function DraftEditor(props: {
           reference={reference}
           disabled={disabled}
           legend={draft.kind === "bill" ? "Parts bought" : "Parts sold"}
+          first={draft.kind === "bill" ? draft.lines.length + 1 : 1}
           onChange={(item_lines) => onChange({ ...draft, item_lines })}
         />
       )}

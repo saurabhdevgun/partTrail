@@ -244,7 +244,7 @@ def _draft_out(conn: Any, cipher: TenantCipher, tenant_id: UUID, doc_id: UUID) -
     return DraftOut(
         draft=drafts.dump(draft) if draft else None,
         problems=drafts.check(draft, known) if draft else [],
-        warnings=drafts.warnings(draft) if draft else [],
+        warnings=drafts.warnings(draft, known) if draft else [],
         post_status=found["post_status"],
         qbo_type=found["qbo_type"],
         qbo_ids=found["qbo_ids"],

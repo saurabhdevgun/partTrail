@@ -1,6 +1,7 @@
 /** The AI assistant's settings: off until the owner turns it on and agrees how data is used. */
 import { useEffect, useState } from "preact/hooks";
 import { Button, Card, Field, INPUT, Loading, Notice, Pill } from "../components/ui";
+import { useOnce } from "../lib/once";
 import { ApiError, api } from "../lib/api";
 import { useSession } from "../lib/auth";
 import { useApi } from "../lib/hooks";
@@ -52,7 +53,8 @@ export function AiSettings() {
   const [form, setForm] = useState<AiSettingsData | null>(null);
   const [ownKey, setOwnKey] = useState("");
   const [agree, setAgree] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const once = useOnce();
   const [message, setMessage] = useState<{ tone: "danger" | "accent"; text: string } | null>(null);
 
   useEffect(() => {
@@ -86,17 +88,18 @@ export function AiSettings() {
     setForm({ ...form, ...changes });
   };
 
-  const run = async (work: () => Promise<string>) => {
-    setBusy(true);
-    setMessage(null);
-    try {
-      setMessage({ tone: "accent", text: await work() });
-    } catch (reason) {
-      setMessage({ tone: "danger", text: reason instanceof ApiError ? reason.message : "Something went wrong." });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const run = (work: () => Promise<string>, name: "save" | "test") =>
+    once(async () => {
+      setBusy(name);
+      setMessage(null);
+      try {
+        setMessage({ tone: "accent", text: await work() });
+      } catch (reason) {
+        setMessage({ tone: "danger", text: reason instanceof ApiError ? reason.message : "Something went wrong." });
+      } finally {
+        setBusy(null);
+      }
+    });
 
   const save = (event: Event) => {
     event.preventDefault();
@@ -117,14 +120,14 @@ export function AiSettings() {
       setAgree(false);
       settings.reload();
       return "Saved.";
-    });
+    }, "save");
   };
 
   const test = () =>
     run(async () => {
       const result = await api<{ model: string; duration_ms: number }>("/api/ai/test", { method: "POST" });
       return `Working: ${result.model} answered in ${(result.duration_ms / 1000).toFixed(1)} s.`;
-    });
+    }, "test");
 
   return (
     <Card class="p-5 flex flex-col gap-4" label="AI assistant">
@@ -271,11 +274,11 @@ export function AiSettings() {
 
           {message && <Notice tone={message.tone}>{message.text}</Notice>}
           <div class="flex flex-wrap gap-2">
-            <Button type="submit" disabled={busy || (needsConsent && !agree)}>
-              Save
+            <Button type="submit" busy={busy === "save"} disabled={busy !== null || (needsConsent && !agree)}>
+              {busy === "save" ? "Saving…" : "Save"}
             </Button>
-            <Button kind="secondary" disabled={busy} onClick={() => void test()}>
-              Test connection
+            <Button kind="secondary" busy={busy === "test"} disabled={busy !== null} onClick={() => void test()}>
+              {busy === "test" ? "Testing…" : "Test connection"}
             </Button>
           </div>
         </form>

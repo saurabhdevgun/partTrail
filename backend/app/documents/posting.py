@@ -71,6 +71,15 @@ def load_known(conn: Connection) -> Known:
         accounts={r.id: r.qbo_id for r in accounts},
         account_types={r.id: r.account_type for r in accounts if r.account_type},
         tax_codes=ids("tax_codes"),
+        stock={
+            r.id: r.qty_on_hand
+            for r in conn.execute(
+                text(
+                    "SELECT id, qty_on_hand FROM items "
+                    "WHERE active AND type = 'inventory' AND qty_on_hand IS NOT NULL"
+                )
+            )
+        },
     )
 
 
@@ -194,7 +203,30 @@ def _write(
     entity, body = drafts.payload(draft, known, party_qbo_id)
     record = client.create(entity, body, str(request_id))
     importer.apply_changes(engine, tenant_id, {entity: [record]})
+    if not isinstance(draft, ExpenseDraft):
+        _refresh_stock(
+            engine,
+            client,
+            tenant_id,
+            [known.items[line.item_id] for line in draft.item_lines if line.item_id],
+        )
     return Posted(entity, [str(record["Id"])])
+
+
+def _refresh_stock(
+    engine: Engine, client: QboClient, tenant_id: UUID, qbo_ids: list[str | None]
+) -> None:
+    """QuickBooks changes a part's quantity on hand when it is sold (invoice) or bought (bill).
+
+    Read those parts back so our copy shows the new count at once, instead of after the next
+    webhook or scheduled sync. The post itself has already succeeded, so a failure here is only
+    logged: the next sync brings the counts in line.
+    """
+    wanted = [i for i in qbo_ids if i]
+    try:
+        importer.apply_changes(engine, tenant_id, {"Item": client.items(wanted)})
+    except Exception as exc:  # noqa: BLE001 - never undo a post that went through
+        log.warning("documents.stock_refresh_failed", extra={"error": type(exc).__name__})
 
 
 def _finish(

@@ -103,7 +103,28 @@ type ButtonProps = JSX.HTMLAttributes<HTMLButtonElement> & {
   kind?: "primary" | "secondary" | "quiet";
   type?: "button" | "submit";
   disabled?: boolean;
+  /** Working on it: shows a spinner, and the button can't be pressed again until done. */
+  busy?: boolean;
 };
+
+/** A small turning circle for "this is taking a moment". Hidden from screen readers: the
+ * button's own text ("Saving…") and aria-busy say it. */
+export function Spinner(props: { size?: number }) {
+  const size = props.size ?? 18;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      data-testid="spinner"
+      class="shrink-0 animate-spin motion-reduce:animate-none"
+    >
+      <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="3" opacity="0.25" />
+      <path d="M21 12a9 9 0 0 0-9-9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+    </svg>
+  );
+}
 
 const BUTTONS = {
   primary: "bg-ink text-white hover:bg-black disabled:opacity-60",
@@ -111,13 +132,18 @@ const BUTTONS = {
   quiet: "bg-transparent text-accent hover:underline",
 };
 
-export function Button({ kind = "primary", type = "button", class: extra, ...rest }: ButtonProps) {
+export function Button({ kind = "primary", type = "button", class: extra, busy = false, disabled, children, ...rest }: ButtonProps) {
   return (
     <button
       {...rest}
       type={type}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
       class={`inline-flex items-center justify-center gap-2 rounded-xl px-4 min-h-11 font-semibold ${BUTTONS[kind]} ${extra ?? ""}`}
-    />
+    >
+      {busy && <Spinner />}
+      {children}
+    </button>
   );
 }
 

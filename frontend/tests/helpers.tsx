@@ -39,7 +39,7 @@ export function server(routes: Record<string, Handler>): Call[] {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const handler = routes[`${method} ${url.pathname}`] ?? routes[url.pathname];
     if (handler === undefined) return json({ detail: `not mocked: ${method} ${url.pathname}` }, 404);
-    const result = typeof handler === "function" ? (handler as (u: URL, c: Call) => unknown)(url, call) : handler;
+    const result = await (typeof handler === "function" ? (handler as (u: URL, c: Call) => unknown)(url, call) : handler);
     return result instanceof Response ? result : json(result);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -128,4 +128,19 @@ export const AI_MODELS = [
     models: [{ id: "gpt-5.4", label: "GPT-5.4", input_per_million: "2.50", output_per_million: "15.00" }],
   },
 ];
+
+
+/** An answer the test releases when it chooses, to look at the page while it waits. */
+export function later<T = unknown>(): { promise: Promise<T>; release: (value: T) => void } {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+/** Let every pending promise and redraw finish. */
+export function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 

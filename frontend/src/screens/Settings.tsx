@@ -4,6 +4,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { PageTitle, Shell } from "../components/Shell";
 import { Button, Card, Field, INPUT, Loading, Notice, Pill } from "../components/ui";
+import { useOnce } from "../lib/once";
 import { ApiError, api } from "../lib/api";
 import { useSession } from "../lib/auth";
 import { ago, day } from "../lib/format";
@@ -101,21 +102,24 @@ const INVITABLE: Record<string, string[]> = {
   manager: ["manager", "sales", "viewer"],
 };
 
+/** One action at a time per card; `doing` names it, so only its own button shows the spinner. */
 function useAction() {
-  const [busy, setBusy] = useState(false);
+  const [doing, setDoing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const run = async (work: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await work();
-    } catch (reason) {
-      setError(reason instanceof ApiError ? reason.message : "Something went wrong.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, error, run };
+  const once = useOnce();
+  const run = (work: () => Promise<void>, name = "work") =>
+    once(async () => {
+      setDoing(name);
+      setError(null);
+      try {
+        await work();
+      } catch (reason) {
+        setError(reason instanceof ApiError ? reason.message : "Something went wrong.");
+      } finally {
+        setDoing(null);
+      }
+    });
+  return { busy: doing !== null, doing, error, run };
 }
 
 function QuickBooks() {
@@ -145,20 +149,20 @@ function QuickBooks() {
         method: "POST",
       });
       browser.go(authorize_url);
-    });
+    }, "connect");
 
   const startImport = () =>
     action.run(async () => {
       await api("/api/integrations/quickbooks/import", { method: "POST" });
       imports.reload();
-    });
+    }, "import");
 
   const disconnect = () =>
     action.run(async () => {
       await api("/api/integrations/quickbooks/disconnect", { method: "POST" });
       setConfirming(null);
       connection.reload();
-    });
+    }, "disconnect");
 
   const deleteData = () =>
     action.run(async () => {
@@ -167,7 +171,7 @@ function QuickBooks() {
       setDeleted(true);
       connection.reload();
       imports.reload();
-    });
+    }, "delete");
 
   const c = connection.data;
   const tone = c?.status === "connected" ? "ok" : c?.status === "needs_reauth" ? "danger" : "neutral";
@@ -253,12 +257,12 @@ function QuickBooks() {
       {owner && c && confirming === null && (
         <div class="flex flex-wrap gap-2">
           {c.status !== "connected" && (
-            <Button onClick={connect} disabled={action.busy}>
+            <Button onClick={connect} disabled={action.busy} busy={action.doing === "connect"}>
               {c.status === "needs_reauth" ? "Reconnect QuickBooks" : "Connect to QuickBooks"}
             </Button>
           )}
           {c.status === "connected" && (
-            <Button onClick={startImport} disabled={action.busy || running}>
+            <Button onClick={startImport} disabled={action.busy || running} busy={action.doing === "import"}>
               {imported.length > 0 ? "Import everything again" : "Import from QuickBooks"}
             </Button>
           )}
@@ -282,7 +286,7 @@ function QuickBooks() {
             deleted; reconnecting before then keeps it.
           </p>
           <div class="flex gap-2">
-            <Button onClick={disconnect} disabled={action.busy} class="bg-danger!">
+            <Button onClick={disconnect} busy={action.doing === "disconnect"} disabled={action.busy} class="bg-danger!">
               Disconnect
             </Button>
             <Button kind="secondary" onClick={() => setConfirming(null)}>
@@ -314,7 +318,12 @@ function QuickBooks() {
             />
           </Field>
           <div class="flex gap-2">
-            <Button type="submit" disabled={action.busy || typed.trim().toLowerCase() !== me.tenant_slug} class="bg-danger!">
+            <Button
+              type="submit"
+              busy={action.doing === "delete"}
+              disabled={action.busy || typed.trim().toLowerCase() !== me.tenant_slug}
+              class="bg-danger!"
+            >
               Delete everything
             </Button>
             <Button kind="secondary" onClick={() => setConfirming(null)}>
@@ -482,8 +491,8 @@ function Team() {
         </div>
         {action.error && <Notice>{action.error}</Notice>}
         <div>
-          <Button type="submit" disabled={action.busy}>
-            Create invitation
+          <Button type="submit" busy={action.busy}>
+            {action.busy ? "Creating…" : "Create invitation"}
           </Button>
         </div>
         {invite && (
