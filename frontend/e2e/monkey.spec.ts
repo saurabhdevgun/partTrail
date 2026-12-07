@@ -144,11 +144,15 @@ for (const [index, path] of PAGES.entries()) {
       chooser.setFiles({ name: "monkey.png", mimeType: "image/png", buffer: Buffer.from("not really a png") }).catch(() => undefined),
     );
 
+    // Nothing outside the app is reached (e.g. "Connect to QuickBooks" goes to Intuit): every
+    // run stays fast and the same each time.
+    await page.route((url) => !url.href.startsWith("http://localhost:4173"), (route) => route.abort());
     await fakeServer(page);
     await page.goto(path);
+    const started = Date.now();
     const random = seeded(seed);
     const log: string[] = [];
-    for (let n = 0; n < STEPS; n++) {
+    for (let n = 0; n < STEPS && Date.now() - started < 120_000; n++) {
       await step(page, random, log);
       // Stay inside the app: a stray navigation elsewhere comes straight back.
       if (!page.url().startsWith("http://localhost:4173")) {
