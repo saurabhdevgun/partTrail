@@ -129,6 +129,7 @@ for (const [index, path] of PAGES.entries()) {
   const seed = BASE_SEED + index;
   test(`monkey on ${path} (seed ${seed})`, async ({ page }) => {
     test.setTimeout(180_000);
+    const log: string[] = [];
     const crashes: string[] = [];
     const errors: string[] = [];
     page.on("pageerror", (error) => crashes.push(String(error)));
@@ -139,6 +140,9 @@ for (const [index, path] of PAGES.entries()) {
     page.on("dialog", (dialog) => {
       crashes.push(`a browser dialog opened: ${dialog.message()}`); // e.g. injected markup ran
       void dialog.dismiss();
+    });
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) log.push(`  → now at ${frame.url()}`);
     });
     page.on("filechooser", (chooser) =>
       chooser.setFiles({ name: "monkey.png", mimeType: "image/png", buffer: Buffer.from("not really a png") }).catch(() => undefined),
@@ -151,7 +155,6 @@ for (const [index, path] of PAGES.entries()) {
     await page.goto(path);
     const started = Date.now();
     const random = seeded(seed);
-    const log: string[] = [];
     for (let n = 0; n < STEPS && Date.now() - started < 120_000; n++) {
       await step(page, random, log);
       // Stay inside the app: a stray navigation elsewhere comes straight back.
@@ -163,6 +166,10 @@ for (const [index, path] of PAGES.entries()) {
     const last = log.slice(-15).join("\n  ");
     expect(crashes, `seed ${seed}, last steps:\n  ${last}`).toEqual([]);
     expect(errors, `seed ${seed}, last steps:\n  ${last}`).toEqual([]);
-    await expect(page.locator("body")).toContainText(/PartTrail|Sign in/); // still a working page
+    // Still a working page.
+    const html = (await page.content()).slice(0, 600);
+    await expect(page.locator("body"), `seed ${seed} at ${page.url()}\n${html}\nlast steps:\n  ${log.slice(-25).join("\n  ")}`).toContainText(
+      /PartTrail|Sign in/,
+    );
   });
 }
