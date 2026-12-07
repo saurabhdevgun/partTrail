@@ -45,10 +45,21 @@ stats AS (
     GROUP BY customer_id
 ),
 specials AS (
-    SELECT customer_id, count(*) AS special_prices, avg(diff_from_list_pct) AS avg_discount_pct
-    FROM v_last_customer_price
-    WHERE last_price < list_price
-    GROUP BY customer_id
+    -- The last price each customer paid for each part (as v_last_customer_price), lean: only
+    -- the columns needed are sorted, and list prices are looked up for the final pairs only.
+    SELECT lp.customer_id, count(*) AS special_prices,
+        avg(round((lp.unit_price - i.unit_price) / nullif(i.unit_price, 0) * 100, 2))
+            AS avg_discount_pct
+    FROM (
+        SELECT DISTINCT ON (d.customer_id, l.item_id) d.customer_id, l.item_id, l.unit_price
+        FROM sales_lines l JOIN sales_documents d ON d.id = l.document_id
+        WHERE d.customer_id IS NOT NULL AND l.item_id IS NOT NULL
+            AND d.doc_type IN {SALES_TYPES}
+        ORDER BY d.customer_id, l.item_id, d.txn_date DESC, d.id DESC
+    ) lp
+    JOIN items i ON i.id = lp.item_id
+    WHERE lp.unit_price < i.unit_price
+    GROUP BY lp.customer_id
 )"""
 
 _COLUMNS = """
