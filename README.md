@@ -54,6 +54,12 @@ Upgrading from before Day 14b? Development databases made before each company ha
 database won't migrate: run `docker compose down -v` (deletes local data), then `make db`,
 `make migrate` and `create-company` again.
 
+## Evals
+
+How well the assistant and the document reader work is measured against a sample company with
+known answers: every CI run checks the questions, refusals and document reading without AI, and
+a live run scores a real model. See [docs/evals.md](docs/evals.md).
+
 ## Status
 
 MVP build in progress. See `docs/plan.md` for the day-by-day plan.

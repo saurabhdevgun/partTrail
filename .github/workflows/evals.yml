@@ -1,0 +1,76 @@
+# Live evals: the assistant and document reading, scored against a real AI model.
+# Runs only when started by hand (Actions > Live evals > Run workflow), because each run costs a
+# little (well under US$1). The model's key comes from a repository secret, never from the code.
+name: Live evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "Provider"
+        type: choice
+        options: [anthropic, openai, google, xai]
+        default: anthropic
+      model:
+        description: "Model, e.g. claude-sonnet-5-5"
+        required: true
+        default: claude-sonnet-5-5
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    name: Live evals (${{ inputs.provider }} / ${{ inputs.model }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: parttrail
+          POSTGRES_PASSWORD: parttrail
+          POSTGRES_DB: parttrail_evals
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U parttrail"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PARTTRAIL_ENVIRONMENT: test
+      PARTTRAIL_DATABASE_URL: postgresql+psycopg://parttrail:parttrail@localhost:5432/parttrail_evals
+      PARTTRAIL_EMBEDDING_MODEL_DIR: ${{ github.workspace }}/.models/minilm
+      # Add whichever of these you use under Settings > Secrets and variables > Actions.
+      PARTTRAIL_AI_ANTHROPIC_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}
+      PARTTRAIL_AI_OPENAI_API_KEY: ${{ secrets.EVAL_OPENAI_API_KEY }}
+      PARTTRAIL_AI_GOOGLE_API_KEY: ${{ secrets.EVAL_GOOGLE_API_KEY }}
+      PARTTRAIL_AI_XAI_API_KEY: ${{ secrets.EVAL_XAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: uv pip install --system -e .
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-fra
+      - uses: actions/cache@v4
+        with:
+          path: .models/minilm
+          key: minilm-1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+      - run: python -m app.cli download-model --to "$PARTTRAIL_EMBEDDING_MODEL_DIR"
+      - run: python -m app.cli migrate
+      - run: python -m app.cli load-question-examples
+      # Inputs go in through the environment, never pasted into the script itself.
+      - env:
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.model }}
+        run: python -m app.cli eval --provider "$PROVIDER" --model "$MODEL" --out ../eval-report
+      - if: always()
+        run: cat ../eval-report/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-report-${{ inputs.provider }}-${{ inputs.model }}
+          path: eval-report

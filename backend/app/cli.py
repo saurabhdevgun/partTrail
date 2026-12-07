@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import os
 import sys
 from dataclasses import dataclass
@@ -31,11 +32,13 @@ from sqlalchemy import Engine, create_engine, pool, text
 
 from app import audit, provisioning
 from app.ai import embeddings, question_filter
+from app.ai.tracing import make_provider
 from app.auth import service
 from app.companies import Company, CompanyDatabases, Directory
 from app.core.config import Settings
 from app.db.keystore import DbKeyStore
 from app.db.session import make_engine, tenant_transaction
+from app.evals import live
 from app.quickbooks import importer, retention, sync
 from app.quickbooks.oauth import IntuitOAuth
 from app.security import build_audit_signer, build_cipher, reseal_tenant
@@ -106,6 +109,16 @@ def main(argv: list[str] | None = None) -> int:
         "purge-disconnected",
         help="delete QuickBooks data of companies disconnected over 30 days ago (run daily)",
     )
+    ev = sub.add_parser(
+        "eval",
+        help="score the assistant and document reading with a real AI model (costs cents)",
+    )
+    ev.add_argument(
+        "--provider", choices=["anthropic", "openai", "google", "xai"], default="anthropic"
+    )
+    ev.add_argument("--model", required=True, help="e.g. claude-sonnet-5-5")
+    ev.add_argument("--out", default="eval-report", help="folder for report.md and report.json")
+    ev.add_argument("--no-filter", action="store_true", help="skip the local question filter")
     args = parser.parse_args(argv)
 
     if args.command == "generate-secrets":
@@ -126,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Ed25519:     {base64.b64encode(verifier.ed25519_public).decode()}")
         return 0
 
+    if args.command == "eval":
+        return _eval(args, settings)
+
     platform = make_engine(settings)
     databases = CompanyDatabases(settings)  # a sync holds its lock on one connection
     try:
@@ -133,6 +149,38 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         databases.dispose_all()
         platform.dispose()
+
+
+def _eval(args: argparse.Namespace, settings: Settings) -> int:
+    """A live eval run; exits 1 when a pass mark is missed. See docs/evals.md."""
+    filter_ = None
+    platform = None
+    if settings.embedding_model_dir and not args.no_filter:
+        platform = make_engine(settings)
+        filter_ = question_filter.QuestionFilter(
+            platform, embeddings.MiniLM(Path(settings.embedding_model_dir))
+        )
+    tracing = make_provider(settings.phoenix_endpoint)
+    try:
+        with httpx.Client(follow_redirects=False, timeout=120) as http:
+            report = live.run(
+                settings,
+                live.Choice(args.provider, args.model),
+                http,
+                question_filter=filter_,
+                tracer=tracing.get_tracer("parttrail.evals") if tracing else None,
+            )
+    finally:
+        if tracing is not None:
+            tracing.shutdown()
+        if platform is not None:
+            platform.dispose()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").write_text(json.dumps(report.as_dict(), indent=2, default=str))
+    (out / "report.md").write_text(report.markdown())
+    print(report.markdown())
+    return 1 if report.failed_gates() else 0
 
 
 def _run(
