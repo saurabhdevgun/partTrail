@@ -60,6 +60,9 @@ _COLUMNS = """
     coalesce(sp.special_prices, 0) AS special_prices,
     sp.avg_discount_pct"""
 
+# The tabs whose counts the list shows, beside "all".
+COUNTED: tuple[Filter, ...] = ("owes", "special_prices", "quiet")
+
 _QUIET = f"(last_purchase IS NULL OR last_purchase < current_date - {QUIET_DAYS})"
 _FILTERS: dict[Filter, str] = {
     "all": "true",
@@ -127,42 +130,58 @@ def list_customers(
     limit: int = 50,
     offset: int = 0,
     include_inactive: bool = False,
+    counts: bool = True,
 ) -> CustomerPage:
     base, params = _base(t.clean(query), include_inactive)
-    rows = (
-        conn.execute(
-            text(
-                f"{base} SELECT *, count(*) OVER () AS total FROM base "
-                f"WHERE {_FILTERS[filter_]} ORDER BY {_SORTS[sort]} LIMIT :limit OFFSET :offset"
-            ),
-            {**params, "limit": limit, "offset": offset},
+    params = {**params, "limit": limit, "offset": offset}
+    order = f"WHERE {_FILTERS[filter_]} ORDER BY {_SORTS[sort]} LIMIT :limit OFFSET :offset"
+    if not counts:
+        rows = conn.execute(
+            text(f"{base} SELECT *, count(*) OVER () AS total FROM base {order}"), params
+        ).mappings()
+        page = [dict(r) for r in rows]
+        total = int(page[0]["total"]) if page else 0
+        for row in page:
+            row.pop("total")
+        return CustomerPage(page, total, {})
+    # One pass: the tab counts are window totals over every match, taken before the chosen
+    # tab's filter and the page limit apply (the per-customer figures are costly to work out).
+    windowed = (
+        f"{base}, counted AS (SELECT *, count(*) OVER () AS n_all, "
+        + ", ".join(
+            f"count(*) FILTER (WHERE {_FILTERS[name]}) OVER () AS n_{name}" for name in COUNTED
         )
-        .mappings()
-        .all()
+        + f" FROM base) SELECT *, count(*) OVER () AS total FROM counted {order}"
     )
-    counts = (
-        conn.execute(
-            text(
-                f"{base} SELECT count(*) AS everyone, "
-                f"count(*) FILTER (WHERE {_FILTERS['owes']}) AS owes, "
-                f"count(*) FILTER (WHERE {_FILTERS['special_prices']}) AS special_prices, "
-                f"count(*) FILTER (WHERE {_FILTERS['quiet']}) AS quiet FROM base"
-            ),
-            params,
+    page = [dict(r) for r in conn.execute(text(windowed), params).mappings()]
+    chips: dict[Filter, int]
+    if page:
+        first = page[0]
+        chips = {"all": int(first["n_all"])}
+        chips.update({name: int(first[f"n_{name}"]) for name in COUNTED})
+        total = int(first["total"])
+    else:  # past the end, or nothing matches: the counts still say how many there are
+        found = (
+            conn.execute(
+                text(
+                    f"{base} SELECT count(*) AS n_all, "
+                    + ", ".join(
+                        f"count(*) FILTER (WHERE {_FILTERS[name]}) AS n_{name}" for name in COUNTED
+                    )
+                    + " FROM base"
+                ),
+                params,
+            )
+            .mappings()
+            .one()
         )
-        .mappings()
-        .one()
-    )
-    total = int(rows[0]["total"]) if rows else None
-    chips: dict[Filter, int] = {
-        "all": int(counts["everyone"]),
-        "owes": int(counts["owes"]),
-        "special_prices": int(counts["special_prices"]),
-        "quiet": int(counts["quiet"]),
-    }
-    if total is None:  # an empty page (past the end) still reports how many match
+        chips = {"all": int(found["n_all"])}
+        chips.update({name: int(found[f"n_{name}"]) for name in COUNTED})
         total = chips[filter_]
-    return CustomerPage([dict(r) for r in rows], total, chips)
+    for row in page:
+        for key in ("total", "n_all", *(f"n_{name}" for name in COUNTED)):
+            row.pop(key)
+    return CustomerPage(page, total, chips)
 
 
 def get_customer(conn: Connection, customer_id: UUID) -> dict[str, Any] | None:

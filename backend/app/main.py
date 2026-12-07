@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 import psycopg
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -133,6 +134,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for kind in (DataError, psycopg.DataError):
         app.add_exception_handler(kind, unusable_data)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        """Which field is wrong and why, without echoing what was sent: a rejected password
+        or a pasted secret never comes back in the reply (or in anything that logs it)."""
+        return JSONResponse(
+            {
+                "detail": [
+                    {
+                        "loc": list(e.get("loc", ())),
+                        "msg": e.get("msg", ""),
+                        "type": e.get("type", ""),
+                    }
+                    for e in exc.errors()
+                ]
+            },
+            status_code=422,
+        )
 
     @app.middleware("http")
     async def request_log(

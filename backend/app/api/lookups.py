@@ -468,7 +468,7 @@ def search_everything(
             parts = part_search.list_parts(conn, query=query, limit=limit)
             found.parts = [PartOut(**_part(auth, row)) for row in parts.rows]
         if _may(auth, Permission.VIEW_CUSTOMERS):
-            customers = cust.list_customers(conn, query=query, limit=limit)
+            customers = cust.list_customers(conn, query=query, limit=limit, counts=False)
             found.customers = [CustomerOut(**_customer(auth, row)) for row in customers.rows]
         if _may(auth, Permission.VIEW_PRICES) and _may(auth, Permission.VIEW_CUSTOMERS):
             invoices = part_search.invoices_by_number(conn, query, limit)
