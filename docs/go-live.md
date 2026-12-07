@@ -119,7 +119,9 @@ app's settings (step 5.2), never anywhere else.
 1. DigitalOcean > API > Generate token, limited to this app if offered; GitHub > repository
    Settings > Secrets > Actions: `DIGITALOCEAN_ACCESS_TOKEN`, and `DIGITALOCEAN_APP_ID` (from
    `doctl apps list`).
-2. Optional: Settings > Environments > `production` > required reviewers, to approve each
+2. Settings > Secrets and variables > Actions > Variables: `DEPLOY_ENABLED` = `true`. Until
+   then, nothing deploys.
+3. Optional: Settings > Environments > `production` > required reviewers, to approve each
    release by hand.
 
 ### 9. The first company
