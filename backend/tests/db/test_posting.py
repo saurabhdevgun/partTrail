@@ -135,6 +135,8 @@ def test_a_receipt_becomes_an_expense_in_quickbooks(
     assert posted.status_code == 200, posted.text
     result = posted.json()
     assert result["post_status"] == "posted" and result["qbo_type"] == "Purchase"
+    listed = owner.client.get("/api/documents").json()
+    assert [d["post_status"] for d in listed if d["id"] == doc_id] == ["posted"]
     entity, sent = intuit.writes[-1]
     assert entity == "Purchase"
     assert sent["AccountRef"] == {"value": "41"} and sent["EntityRef"]["value"] == "56"

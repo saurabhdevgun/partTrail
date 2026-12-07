@@ -73,7 +73,70 @@ export interface FakeState {
   mfaRequired: boolean;
 }
 
+const RECEIPT_DOC = {
+  id: "d-1",
+  filename: "petro-canada-dec04.png",
+  file_type: "png",
+  size_bytes: 120_000,
+  status: "read",
+  guess: "expense",
+  uploaded_by_name: "Olive Grant",
+  created_at: "2026-12-04T12:42:00Z",
+  error: null,
+  post_status: null as string | null,
+};
+
+const RECEIPT_DETAIL = {
+  method: "ocr",
+  pages: 1,
+  read_at: "2026-12-04T12:42:05Z",
+  text: "PETRO-CANADA\nDIESEL 148.2L 238.60\nHST 13% 31.02\nTOTAL 269.62",
+  table: null,
+  table_rows: null,
+  notes: [],
+  confidence: "high",
+  reasons: ["it names your supplier Petro-Canada", "it has a total"],
+  hints: {},
+};
+
+const REFERENCE = {
+  expense_accounts: [{ id: "a-fuel", name: "Fuel", type: "Expense" }],
+  payment_accounts: [{ id: "a-visa", name: "Visa", type: "Credit Card" }],
+  income_accounts: [],
+  cogs_accounts: [],
+  asset_accounts: [],
+  tax_codes: [{ id: "t-hst", name: "HST ON" }],
+  vendors: [{ id: "v-petro", name: "Petro-Canada" }],
+};
+
+const FIRST_DRAFT = {
+  draft: {
+    kind: "expense",
+    date: "2026-12-04",
+    doc_number: "",
+    memo: "",
+    tax_inclusive: true,
+    total: "269.62",
+    vendor: { id: "v-petro", name: "Petro-Canada", create: false },
+    payment_type: "CreditCard",
+    payment_account_id: "a-visa",
+    lines: [{ description: "Diesel, 148.2 L", account_id: "a-fuel", amount: "269.62", tax_code_id: "t-hst" }],
+  },
+  problems: [],
+  warnings: ["The category was guessed from earlier Petro-Canada expenses."],
+  post_status: null,
+  qbo_type: null,
+  qbo_ids: null,
+  posted_at: null,
+  post_error: null,
+};
+
+// A 1×1 white PNG.
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+
 export async function fakeServer(page: Page, state: FakeState = { signedIn: true, mfaRequired: false }) {
+  const documents = [{ ...RECEIPT_DOC }];
+  let draft: Record<string, unknown> = structuredClone(FIRST_DRAFT);
   const fulfil = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
@@ -187,6 +250,35 @@ export async function fakeServer(page: Page, state: FakeState = { signedIn: true
                               models: [{ id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", input_per_million: "2.00",
                                          output_per_million: "10.00" }] }]);
     }
+    if (path === "/api/ai/ask" && method === "POST") {
+      return fulfil(route, {
+        route: "data",
+        answer: "Two customers owe you $8,400 in total. Ridgeway Haulage owes the most.",
+        sql: "SELECT customer, balance FROM ai.open_invoices",
+        table: { columns: ["customer", "balance"], rows: [["Ridgeway Haulage", "6120.00"], ["Maple Freight", "2280.00"]], truncated: false },
+      });
+    }
+    if (path === "/api/documents" && method === "POST") {
+      documents.unshift({ ...RECEIPT_DOC, id: "d-2", filename: decodeURIComponent(route.request().headers()["x-file-name"] ?? "upload"),
+                          status: "read", guess: "bill", file_type: "csv" });
+      return fulfil(route, { id: "d-2", status: "received", duplicate: false }, 201);
+    }
+    if (path === "/api/documents") return fulfil(route, documents);
+    if (path === "/api/documents/reference") return fulfil(route, REFERENCE);
+    if (path === "/api/documents/d-1/draft" && method === "PUT") {
+      draft = { ...draft, draft: route.request().postDataJSON() };
+      return fulfil(route, draft);
+    }
+    if (path === "/api/documents/d-1/draft") return fulfil(route, draft);
+    if (path === "/api/documents/d-1/post" && method === "POST") {
+      draft = { ...draft, post_status: "posted", qbo_type: "Purchase", qbo_ids: ["301"], posted_at: new Date().toISOString() };
+      documents[documents.length - 1] = { ...RECEIPT_DOC, post_status: "posted" };
+      return fulfil(route, draft);
+    }
+    if (path === "/api/documents/d-1/file") {
+      return route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from(PNG, "base64") });
+    }
+    if (path === "/api/documents/d-1") return fulfil(route, { ...RECEIPT_DOC, ...RECEIPT_DETAIL });
     return fulfil(route, { detail: "Not in the fake server" }, 404);
   });
   return state;

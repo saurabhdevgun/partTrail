@@ -4,11 +4,14 @@ import { ApiError, api, onSignedOut } from "./lib/api";
 import { type Me, SessionProvider, sessionFor } from "./lib/auth";
 import { match, navigate, useLocation } from "./lib/router";
 import { AcceptInvite } from "./screens/AcceptInvite";
+import { Ask } from "./screens/Ask";
 import { Customer } from "./screens/Customer";
 import { Customers } from "./screens/Customers";
+import { Documents } from "./screens/Documents";
 import { Home } from "./screens/Home";
 import { Part } from "./screens/Part";
 import { Parts } from "./screens/Parts";
+import { Review } from "./screens/Review";
 import { NotFound } from "./screens/Placeholders";
 import { Settings } from "./screens/Settings";
 import { SignIn } from "./screens/SignIn";
@@ -30,6 +33,10 @@ function Screen() {
   if (path === "/parts") return <Parts />;
   const part = match("/parts/:id", path);
   if (part) return <Part key={part.id} id={part.id} />;
+  if (path === "/ask") return <Ask />;
+  if (path === "/documents") return <Documents />;
+  const document = match("/documents/:id", path);
+  if (document) return <Review key={document.id} id={document.id} />;
   if (path === "/settings" || path === "/settings/quickbooks") return <Settings />;
   return <NotFound />;
 }

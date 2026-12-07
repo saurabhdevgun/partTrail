@@ -59,6 +59,7 @@ class SummaryOut(BaseModel):
     uploaded_by_name: str | None
     created_at: datetime
     error: str | None
+    post_status: str | None
 
 
 class UploadOut(BaseModel):
@@ -91,6 +92,7 @@ def _summary_out(s: store.Summary) -> SummaryOut:
         uploaded_by_name=s.uploaded_by_name,
         created_at=s.created_at,
         error=s.error,
+        post_status=s.post_status,
     )
 
 

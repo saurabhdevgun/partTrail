@@ -84,7 +84,7 @@ def test_a_receipt_photo_is_uploaded_read_and_guessed(owner: SignedIn, company: 
     assert doc["guess"] == "expense"
     assert "it names your supplier Axle World Inc" in doc["reasons"]
     assert doc["hints"]["totals"] == [{"label": "TOTAL", "amount": "$140.71"}]
-    assert doc["uploaded_by_name"] == "Olive Owner"
+    assert doc["uploaded_by_name"] == "Olive Owner" and doc["post_status"] is None
 
 
 def test_stored_sealed_never_in_plain_text(owner: SignedIn, company: Company) -> None:

@@ -8,11 +8,14 @@
 
 export class ApiError extends Error {
   readonly status: number;
+  /** The whole answer, for screens that show more than the message (like a list of problems). */
+  readonly body: unknown;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, body: unknown = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -100,6 +103,47 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     signedOut();
     throw new ApiError(401, "Please sign in again.");
   }
-  if (!response.ok) throw new ApiError(response.status, messageFrom(data, response.status));
+  if (!response.ok) throw new ApiError(response.status, messageFrom(data, response.status), data);
   return data as T;
+}
+
+/** Send a file as the request body, its name in X-File-Name. */
+export async function uploadFile<T>(path: string, file: File): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": file.type || "application/octet-stream",
+    "X-File-Name": encodeURIComponent(file.name),
+  };
+  const token = csrfToken();
+  if (token) headers["X-CSRF-Token"] = token;
+  let response: Response;
+  try {
+    response = await globalThis.fetch(path, {
+      method: "POST",
+      headers,
+      body: file,
+      credentials: "same-origin",
+    });
+  } catch {
+    throw new ApiError(0, "Can't reach PartTrail. Check your internet connection.");
+  }
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (response.status === 401) {
+    signedOut();
+    throw new ApiError(401, "Please sign in again.");
+  }
+  if (!response.ok) throw new ApiError(response.status, messageFrom(data, response.status), data);
+  return data as T;
+}
+
+/** A file from the server, for showing a picture or saving it. */
+export async function fetchBlob(path: string): Promise<Blob> {
+  const response = await globalThis.fetch(path, { credentials: "same-origin" });
+  if (!response.ok) throw new ApiError(response.status, messageFrom(null, response.status));
+  return response.blob();
 }

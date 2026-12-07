@@ -9,11 +9,12 @@ import { Link } from "../lib/router";
 import { GlobalSearch } from "./GlobalSearch";
 import { Icon, type IconName } from "./ui";
 
-export type Section = "home" | "customers" | "parts" | "settings";
+export type Section = "home" | "customers" | "parts" | "ask" | "documents" | "settings";
 
 interface NavItem {
   section: Section;
   label: string;
+  short?: string; // on the phone tab bar, where six labels share the width
   href: string;
   icon: IconName;
   needs?: Permission;
@@ -23,6 +24,15 @@ export const NAV: NavItem[] = [
   { section: "home", label: "Home", href: "/", icon: "home" },
   { section: "customers", label: "Customers", href: "/customers", icon: "customers", needs: "view_customers" },
   { section: "parts", label: "Parts", href: "/parts", icon: "parts", needs: "view_inventory" },
+  { section: "ask", label: "Ask PartTrail", short: "Ask", href: "/ask", icon: "ask", needs: "use_assistant" },
+  {
+    section: "documents",
+    label: "Receipts & bills",
+    short: "Docs",
+    href: "/documents",
+    icon: "documents",
+    needs: "upload_documents",
+  },
   { section: "settings", label: "Settings", href: "/settings", icon: "settings" },
 ];
 
@@ -162,7 +172,7 @@ export function Shell(props: { section: Section; children: ComponentChildren }) 
               class={`flex flex-col items-center gap-1 py-2.5 text-xs no-underline ${on ? "text-accent font-semibold" : "text-muted"}`}
             >
               <Icon name={item.icon} size={22} />
-              {item.label}
+              {item.short ?? item.label}
             </Link>
           );
         })}

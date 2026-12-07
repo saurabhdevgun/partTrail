@@ -95,8 +95,35 @@ test.describe("home, parts and settings", () => {
   });
 });
 
+test.describe("assistant and uploads", () => {
+  test("a question is answered from the company's data", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/ask");
+    await page.getByRole("button", { name: "Who owes me money?" }).click();
+    await expect(page.getByText("Two customers owe you $8,400 in total.")).toBeVisible();
+    await expect(page.getByRole("cell", { name: "Ridgeway Haulage" })).toBeVisible();
+  });
+
+  test("a receipt is checked, then added to QuickBooks", async ({ page }) => {
+    await fakeServer(page);
+    await page.goto("/documents");
+    await page.locator("#files").setInputFiles({ name: "bill.csv", mimeType: "text/csv", buffer: Buffer.from("BC-3030,4,52\n") });
+    await expect(page.getByText("bill.csv uploaded. Reading it now.")).toBeVisible();
+    await page.getByRole("link", { name: /petro-canada-dec04\.png/ }).click();
+
+    await expect(page.getByRole("heading", { name: "Check this draft" })).toBeVisible();
+    await expect(page.getByText("The category was guessed from earlier Petro-Canada expenses.")).toBeVisible();
+    await page.getByLabel("Reference number").fill("4417-1204");
+    await expect(page.getByText("You have changes that aren't saved.")).toBeVisible();
+    await page.getByRole("button", { name: "Confirm and add to QuickBooks" }).click();
+    await expect(page.getByText("Added to QuickBooks as an expense (number 301).")).toBeVisible();
+    await page.getByRole("link", { name: "← All uploads" }).click();
+    await expect(page.getByText("In QuickBooks")).toBeVisible();
+  });
+});
+
 test.describe("layout", () => {
-  for (const path of ["/", "/customers", "/customers/c-58?part=bc3030", "/parts", "/parts/p-11", "/settings"]) {
+  for (const path of ["/", "/customers", "/customers/c-58?part=bc3030", "/parts", "/parts/p-11", "/settings", "/ask", "/documents", "/documents/d-1"]) {
     test(`${path} fits the screen without sideways scrolling`, async ({ page }) => {
       await fakeServer(page);
       await page.goto(path);

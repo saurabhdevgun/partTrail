@@ -11,6 +11,13 @@ export const ICONS = {
   close: "M6 6l12 12M18 6L6 18",
   back: "M15 18l-6-6 6-6",
   signOut: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  ask: "M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12z",
+  documents: "M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6",
+  attach: "M21 12.5l-8.5 8.5a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.3-8.3",
+  send: "M12 19V5M5 12l7-7 7 7",
+  upload: "M12 16V4M7 9l5-5 5 5M4 20h16",
+  plus: "M12 5v14M5 12h14",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -71,7 +78,7 @@ export function Pill(props: { tone?: Tone; children: ComponentChildren }) {
   );
 }
 
-export function Notice(props: { tone?: "danger" | "warn" | "accent"; children: ComponentChildren }) {
+export function Notice(props: { tone?: "danger" | "warn" | "accent" | "ok"; children: ComponentChildren }) {
   const tone = props.tone ?? "danger";
   return (
     <p role={tone === "danger" ? "alert" : "status"} class={`rounded-xl px-4 py-3 ${TONES[tone]}`}>

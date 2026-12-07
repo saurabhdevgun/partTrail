@@ -18,6 +18,10 @@ export function json(body: unknown, status = 200): Response {
   });
 }
 
+function readBody(body: BodyInit | null | undefined): unknown {
+  return typeof body === "string" ? JSON.parse(body) : (body ?? undefined);
+}
+
 /** Stand in for the server. Routes are "METHOD /path" or "/path" (any method). A handler is a
  * value to send as JSON, a Response, or a function of the request returning either. */
 export function server(routes: Record<string, Handler>): Call[] {
@@ -28,7 +32,7 @@ export function server(routes: Record<string, Handler>): Call[] {
     const call: Call = {
       method,
       url,
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      body: readBody(init?.body),
       headers: (init?.headers ?? {}) as Record<string, string>,
     };
     calls.push(call);

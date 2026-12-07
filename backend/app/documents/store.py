@@ -47,6 +47,7 @@ class Summary:
     uploaded_by_name: str | None
     created_at: datetime
     error: str | None
+    post_status: str | None = None  # posting / posted / failed, once a draft was sent
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ def save(
 
 _SUMMARY = (
     "d.id, d.filename_enc, d.file_type, d.size_bytes, d.status, d.guess, d.uploaded_by, "
-    "u.full_name, d.created_at, d.error"
+    "u.full_name, d.created_at, d.error, d.post_status"
 )
 
 
@@ -121,6 +122,7 @@ def _summary(conn: Connection, cipher: TenantCipher, tenant_id: UUID, row: Any) 
         row.full_name,
         row.created_at,
         row.error,
+        row.post_status,
     )
 
 
