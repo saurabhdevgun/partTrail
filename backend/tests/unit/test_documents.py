@@ -348,6 +348,10 @@ class TestTesseract:
             ex.tesseract(b"", "xyz")
 
 
+def test_cells() -> None:
+    assert [ex._cell(None), ex._cell(2.0), ex._cell(2.5), ex._cell("  x  ")] == ["", "2", "2.5", "x"]
+
+
 def test_extracted_as_dict() -> None:
     assert Extracted("csv", 1, "", [["a"]], ["n"]).to_dict() == {
         "method": "csv",

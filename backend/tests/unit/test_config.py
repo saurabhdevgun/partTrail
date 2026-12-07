@@ -149,6 +149,11 @@ class TestCompanyDatabases:
         s = Settings(admin_database_url="postgresql+psycopg://admin:x@db/platform")
         assert s.admin_url == "postgresql+psycopg://admin:x@db/platform"
 
+    def test_ocr_languages_must_be_plain(self) -> None:
+        assert Settings(ocr_languages="eng").ocr_languages == "eng"
+        with pytest.raises(ValidationError, match="ocr_languages"):
+            Settings(ocr_languages="eng; rm -rf /")
+
     def test_template_name_must_be_plain(self) -> None:
         assert Settings(company_template_db="parttrail_template").company_template_db
         with pytest.raises(ValidationError, match="company_template_db"):

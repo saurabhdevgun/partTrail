@@ -175,6 +175,13 @@ def test_server_problems_are_reported_kindly(
     assert message in owner.client.get(f"{URL}/{doc_id}").json()["error"]
 
 
+def test_no_such_original(app: FastAPI, company: Company) -> None:
+    from uuid import uuid4
+
+    with tenant_transaction(company.engine, company.tenant_id) as conn:
+        assert store.original(conn, app.state.cipher, company.tenant_id, uuid4()) is None
+
+
 def test_reading_twice_at_once_is_prevented(
     app: FastAPI, owner: SignedIn, company: Company
 ) -> None:
