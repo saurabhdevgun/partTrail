@@ -67,7 +67,7 @@ jobs:
       # Every Python package the server runs with, checked against the public advisories.
       - run: uv pip install --system -e "backend/.[dev]" pip-audit
       - run: pip-audit --skip-editable --progress-spinner off
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - run: npm install --no-audit --no-fund
@@ -86,7 +86,7 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - run: npm install --no-audit --no-fund
@@ -110,7 +110,7 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
       - run: npm install --no-audit --no-fund
