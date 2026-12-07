@@ -52,7 +52,8 @@ INSERT INTO sales_lines (tenant_id, document_id, line_num, item_id, description,
 SELECT :t, d.id, k, p.id, 'Part', 1 + k, 100, 100 * (1 + k)
 FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM sales_documents) d
 CROSS JOIN generate_series(1, 3) AS k
-JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM items) p ON p.n = 1 + (d.n * 7 + k * 13) % 20000;
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM items) p
+  ON p.n = 1 + (d.n * 7 + k * 13) % 20000;
 
 INSERT INTO vendors (tenant_id, display_name, balance)
 SELECT :t, 'Supplier ' || n, n % 900 FROM generate_series(1, 300) AS n;
