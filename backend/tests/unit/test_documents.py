@@ -349,7 +349,8 @@ class TestTesseract:
 
 
 def test_cells() -> None:
-    assert [ex._cell(None), ex._cell(2.0), ex._cell(2.5), ex._cell("  x  ")] == ["", "2", "2.5", "x"]
+    cells = [ex._cell(None), ex._cell(2.0), ex._cell(2.5), ex._cell("  x  ")]
+    assert cells == ["", "2", "2.5", "x"]
 
 
 def test_extracted_as_dict() -> None:
