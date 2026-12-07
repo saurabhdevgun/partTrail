@@ -97,8 +97,16 @@ async function step(page: Page, random: () => number, log: string[]): Promise<vo
   if (count === 0) return;
   const target = targets.nth(Math.floor(random() * count));
   if (!(await target.isVisible().catch(() => false))) return;
-  const tag = await target.evaluate((el) => `${el.tagName.toLowerCase()}:${(el as HTMLInputElement).type ?? ""}`).catch(() => "");
-  const name = (await target.getAttribute("aria-label").catch(() => null)) ?? (await target.textContent().catch(() => ""))?.slice(0, 30);
+  // Every look has a short time limit: what was on screen a moment ago may be gone already, and
+  // without a limit Playwright would wait for it to come back until the whole test times out.
+  const quick = { timeout: 1000 };
+  const tag = await target
+    .evaluate((el) => `${el.tagName.toLowerCase()}:${(el as HTMLInputElement).type ?? ""}`, undefined, quick)
+    .catch(() => "");
+  if (!tag) return;
+  const name =
+    (await target.getAttribute("aria-label", quick).catch(() => null)) ??
+    (await target.textContent(quick).catch(() => ""))?.slice(0, 30);
   try {
     if (tag.startsWith("input:checkbox") || tag.startsWith("input:radio")) {
       log.push(`toggle ${name}`);
@@ -109,7 +117,10 @@ async function step(page: Page, random: () => number, log: string[]): Promise<vo
       await target.fill(text, { timeout: 1000 });
       if (random() < 0.3) await target.press("Enter", { timeout: 1000 });
     } else if (tag.startsWith("select")) {
-      const options = await target.locator("option").evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+      const options = await target
+        .locator("option")
+        .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value))
+        .catch(() => [] as string[]);
       const value = options.length ? pick(options) : "";
       log.push(`choose ${JSON.stringify(value)} in ${name}`);
       await target.selectOption(value, { timeout: 1000 });
@@ -167,7 +178,8 @@ for (const [index, path] of PAGES.entries()) {
     expect(crashes, `seed ${seed}, last steps:\n  ${last}`).toEqual([]);
     expect(errors, `seed ${seed}, last steps:\n  ${last}`).toEqual([]);
     // Still a working page.
-    const html = (await page.content()).slice(0, 600);
+    await page.waitForLoadState("domcontentloaded");
+    const html = (await page.content().catch((e: unknown) => `(no content: ${String(e)})`)).slice(0, 600);
     await expect(page.locator("body"), `seed ${seed} at ${page.url()}\n${html}\nlast steps:\n  ${log.slice(-25).join("\n  ")}`).toContainText(
       /PartTrail|Sign in/,
     );
