@@ -108,7 +108,9 @@ def _match(query: str | None) -> tuple[str, str, dict[str, Any]]:
         other.append("regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g') LIKE :digits")
     others = " OR ".join(other)
     names = "c.display_name ILIKE :has ESCAPE '\\' OR c.company_name ILIKE :has ESCAPE '\\'"
-    fuzzy = "similarity(c.display_name, :q) >= 0.3"
+    # `%` is similarity >= 0.3 (pg_trgm's default threshold), and unlike calling similarity()
+    # it can use the trigram index on names.
+    fuzzy = "c.display_name % :q"
     condition = f"({names} OR {others} OR {fuzzy})"
     rank = (
         "CASE WHEN c.display_name ILIKE :pre ESCAPE '\\' THEN 0 "
@@ -121,15 +123,16 @@ def _base(query: str | None, include_inactive: bool) -> tuple[str, dict[str, Any
     condition, rank, params = _match(query)
     active = "true" if include_inactive else "c.active"
     # A search works out the figures only for the customers it found, not for everyone.
-    matched, only = "", ""
-    if query is not None:
-        matched = f"matched AS (SELECT c.id FROM customers c WHERE {condition} AND {active}), "
+    matched, only, where = "", "", f"{condition} AND {active}"
+    if query is not None:  # the match is worked out once, and reused
+        matched = f"matched AS MATERIALIZED (SELECT c.id FROM customers c WHERE {where}), "
         only = "AND {col} IN (SELECT id FROM matched)"
+        where = "c.id IN (SELECT id FROM matched)"
     sql = (
         f"WITH {matched}{_stats(only)}, base AS (SELECT {_COLUMNS}, {rank} AS rank "
         "FROM customers c LEFT JOIN stats s ON s.customer_id = c.id "
         "LEFT JOIN specials sp ON sp.customer_id = c.id "
-        f"WHERE {condition} AND {active})"
+        f"WHERE {where})"
     )
     return sql, params
 
