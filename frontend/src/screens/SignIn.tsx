@@ -34,19 +34,22 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const attempt = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  // What the person presses runs once at a time. Steps the page takes itself (fetching the
+  // setup key when it reaches that step) run on their own: they start while a press is
+  // still finishing, and must not be skipped.
   const once = useOnce();
-  const run = (work: () => Promise<void>) =>
-    once(async () => {
-      setBusy(true);
-      setError(null);
-      try {
-        await work();
-      } catch (reason) {
-        setError(reason instanceof ApiError ? reason.message : "Something went wrong.");
-      } finally {
-        setBusy(false);
-      }
-    });
+  const run = (work: () => Promise<void>) => once(() => attempt(work));
 
   async function moveOn(result: LoginOut) {
     const next = NEXT_STEP[result.status];
@@ -62,7 +65,7 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   // an invitation), get them a key to add to their authenticator app.
   useEffect(() => {
     if (step !== "setup" || setup) return;
-    void run(async () => {
+    void attempt(async () => {
       setSetup(await api<SetupOut>("/api/auth/2fa/setup", { method: "POST" }));
     });
   }, [step]);

@@ -340,6 +340,7 @@ describe("edges and wrong input", () => {
     fireEvent.input(box, { target: { value: "   \n  " } });
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(box.closest("form")!);
+    await settle();
     fireEvent.change(screen.getByLabelText("Attach a receipt, PDF, Excel or CSV file"), {
       target: { files: [sized("blank.png", 0)] },
     });
