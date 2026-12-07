@@ -33,7 +33,7 @@ def test_the_web_app_gets_a_login_that_reads_the_directory_only(settings: Settin
         with web.connect() as conn:
             conn.execute(text("SELECT count(*) FROM companies")).scalar_one()
             with pytest.raises(Exception, match="permission denied"):
-                conn.execute(text("CREATE DATABASE nope"))
+                conn.execute(text("CREATE TABLE nope (x int)"))
     finally:
         web.dispose()
 
