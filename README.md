@@ -54,6 +54,11 @@ Upgrading from before Day 14b? Development databases made before each company ha
 database won't migrate: run `docker compose down -v` (deletes local data), then `make db`,
 `make migrate` and `create-company` again.
 
+## Going live
+
+Production runs on DigitalOcean in Toronto (app, jobs and database, all in Canada): the
+one-time setup, Intuit settings and the go-live checklist are in [docs/go-live.md](docs/go-live.md).
+
 ## What is tested
 
 Security, speed, accessibility and real-world use, on every push: see

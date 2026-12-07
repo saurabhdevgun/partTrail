@@ -181,6 +181,15 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
             </form>
           )}
         </div>
+        <p class="mt-4 text-center text-sm text-muted">
+          <a href="/privacy.html" class="text-muted underline underline-offset-2">
+            Privacy
+          </a>
+          {" · "}
+          <a href="/terms.html" class="text-muted underline underline-offset-2">
+            Terms
+          </a>
+        </p>
       </div>
     </main>
   );
