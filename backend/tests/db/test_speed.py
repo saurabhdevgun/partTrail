@@ -26,26 +26,26 @@ TRIES = 5
 
 SEED = """
 INSERT INTO customers (tenant_id, display_name, billing_city, billing_region, balance, active)
-SELECT :t, 'Customer ' || n || CASE WHEN n % 97 = 0 THEN ' Haulage' ELSE ' Freight' END,
-       (ARRAY['Milton', 'Regina', 'Montréal', 'Thunder Bay'])[1 + n % 4], 'ON',
-       CASE WHEN n % 5 = 0 THEN n % 3000 ELSE 0 END, n % 50 <> 0
-FROM generate_series(1, 10000) AS n;
+SELECT :t, 'Customer ' || i || CASE WHEN i % 97 = 0 THEN ' Haulage' ELSE ' Freight' END,
+       (ARRAY['Milton', 'Regina', 'Montréal', 'Thunder Bay'])[1 + i % 4], 'ON',
+       CASE WHEN i % 5 = 0 THEN i % 3000 ELSE 0 END, i % 50 <> 0
+FROM generate_series(1, 10000) AS i;
 
 INSERT INTO items (tenant_id, name, sku, type, unit_price, purchase_cost, qty_on_hand,
                    reorder_point)
 SELECT :t, (ARRAY['Brake chamber', 'Air filter', 'Slack adjuster', 'Brake drum', 'Lube filter'])
-           [1 + n % 5] || ' ' || n,
-       (ARRAY['BC', 'AF', 'SL', 'DT', 'LF'])[1 + n % 5] || '-' || n, 'inventory',
-       10 + n % 400, 5 + n % 200, n % 60, 10
-FROM generate_series(1, 20000) AS n;
+           [1 + i % 5] || ' ' || i,
+       (ARRAY['BC', 'AF', 'SL', 'DT', 'LF'])[1 + i % 5] || '-' || i, 'inventory',
+       10 + i % 400, 5 + i % 200, i % 60, 10
+FROM generate_series(1, 20000) AS i;
 
 INSERT INTO sales_documents (tenant_id, doc_type, doc_number, customer_id, txn_date, due_date,
                              total, balance)
-SELECT :t, CASE WHEN n % 10 = 0 THEN 'sales_receipt' ELSE 'invoice' END::sales_doc_type,
-       (100000 + n)::text, c.id, current_date - (n % 1100), current_date - (n % 1100) + 30,
-       300, CASE WHEN n % 7 = 0 THEN 300 ELSE 0 END
-FROM generate_series(1, 40000) AS n
-JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers) c ON c.n = 1 + n % 10000;
+SELECT :t, CASE WHEN i % 10 = 0 THEN 'sales_receipt' ELSE 'invoice' END::sales_doc_type,
+       (100000 + i)::text, c.id, current_date - (i % 1100), current_date - (i % 1100) + 30,
+       300, CASE WHEN i % 7 = 0 THEN 300 ELSE 0 END
+FROM generate_series(1, 40000) AS i
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers) c ON c.n = 1 + i % 10000;
 
 INSERT INTO sales_lines (tenant_id, document_id, line_num, item_id, description, qty,
                          unit_price, amount)
@@ -56,20 +56,20 @@ JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM items) p
   ON p.n = 1 + (d.n * 7 + k * 13) % 20000;
 
 INSERT INTO vendors (tenant_id, display_name, balance)
-SELECT :t, 'Supplier ' || n, n % 900 FROM generate_series(1, 300) AS n;
+SELECT :t, 'Supplier ' || i, i % 900 FROM generate_series(1, 300) AS i;
 
 INSERT INTO purchase_documents (tenant_id, doc_type, doc_number, vendor_id, txn_date, due_date,
                                 total, balance)
-SELECT :t, CASE WHEN n % 3 = 0 THEN 'expense' ELSE 'bill' END::purchase_doc_type, 'B' || n,
-       v.id, current_date - (n % 1100), current_date - (n % 1100) + 30, 500,
-       CASE WHEN n % 3 <> 0 AND n % 4 = 0 THEN 500 ELSE 0 END
-FROM generate_series(1, 12000) AS n
-JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM vendors) v ON v.n = 1 + n % 300;
+SELECT :t, CASE WHEN i % 3 = 0 THEN 'expense' ELSE 'bill' END::purchase_doc_type, 'B' || i,
+       v.id, current_date - (i % 1100), current_date - (i % 1100) + 30, 500,
+       CASE WHEN i % 3 <> 0 AND i % 4 = 0 THEN 500 ELSE 0 END
+FROM generate_series(1, 12000) AS i
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM vendors) v ON v.n = 1 + i % 300;
 
 INSERT INTO payments (tenant_id, payment_type, customer_id, txn_date, total)
-SELECT :t, 'customer_payment', c.id, current_date - (n % 1100), 250
-FROM generate_series(1, 12000) AS n
-JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers) c ON c.n = 1 + n % 10000;
+SELECT :t, 'customer_payment', c.id, current_date - (i % 1100), 250
+FROM generate_series(1, 12000) AS i
+JOIN (SELECT id, row_number() OVER (ORDER BY id) AS n FROM customers) c ON c.n = 1 + i % 10000;
 """
 
 

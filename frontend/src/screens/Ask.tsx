@@ -60,7 +60,7 @@ function Answer({ reply }: { reply: AskReply }) {
     <div class="flex-1 min-w-0 bg-white border border-line rounded-2xl p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)] flex flex-col gap-3">
       <p class="whitespace-pre-line">{reply.answer}</p>
       {table && table.rows.length > 0 && (
-        <div class="border border-[#f0f0f3] rounded-xl overflow-x-auto text-sm">
+        <div class="border border-[#f0f0f3] rounded-xl overflow-x-auto text-sm" tabIndex={0} role="region" aria-label="Answer table">
           <table class="w-full border-collapse">
             <thead class="bg-[#fafafb] text-muted text-left">
               <tr>

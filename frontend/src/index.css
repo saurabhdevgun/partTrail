@@ -6,7 +6,7 @@
   --color-canvas: #f7f7f8;
   --color-line: #e6e6ea;
   --color-ink: #111827;
-  --color-muted: #6b7280;
+  --color-muted: #5d6470; /* 5.6:1 on the page grey, 6:1 on white (WCAG AA needs 4.5) */
   --color-accent: #2f55d4;
   --color-accent-soft: #eef2ff;
   --color-warn: #92400e;

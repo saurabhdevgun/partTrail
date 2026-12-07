@@ -53,7 +53,7 @@ function Preview({ doc }: { doc: DocumentDetail }) {
   if (doc.table && doc.table.length > 0) {
     const [head, ...rows] = doc.table;
     return (
-      <div class="overflow-x-auto border border-[#f0f0f3] rounded-xl text-sm">
+      <div class="overflow-x-auto border border-[#f0f0f3] rounded-xl text-sm" tabIndex={0} role="region" aria-label="First rows of the file">
         <table class="w-full border-collapse">
           <thead class="bg-[#fafafb] text-left text-muted">
             <tr>

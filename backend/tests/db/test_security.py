@@ -20,7 +20,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.api import ai as ai_api
+from app.api import auth as auth_api
 from app.api import deps
+from app.api import documents as documents_api
+from app.api import lookups as lookups_api
+from app.api import money as money_api
+from app.api import quickbooks as quickbooks_api
+from app.api import users as users_api
 from app.auth.permissions import ROLE_PERMISSIONS, Permission, Role
 from app.auth.throttle import Throttle
 
@@ -118,9 +125,25 @@ def _walk(container: Any, prefix: str = "") -> Iterator[tuple[str, Endpoint]]:
             yield from _walk(child, prefix + path)
 
 
+# The API's routers. FastAPI may attach included routers to the app lazily, so they're read
+# here too; the test below checks against the published API description that none is missed.
+ROUTERS = (
+    ai_api.router,
+    auth_api.router,
+    documents_api.router,
+    lookups_api.router,
+    money_api.router,
+    quickbooks_api.router,
+    users_api.router,
+)
+
+
 def routes(app: FastAPI) -> Iterator[tuple[str, Endpoint]]:
     seen: set[tuple[str, str]] = set()
-    for method, endpoint in _walk(app):
+    found = list(_walk(app))
+    for router in ROUTERS:
+        found += list(_walk(router, router.prefix))
+    for method, endpoint in found:
         if (method, endpoint.path) not in seen:
             seen.add((method, endpoint.path))
             yield method, endpoint

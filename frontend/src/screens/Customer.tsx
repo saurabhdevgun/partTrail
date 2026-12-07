@@ -283,7 +283,7 @@ export function Customer({ id }: { id: string }) {
             <Empty>No invoices match.</Empty>
           )}
           {list && list.invoices.length > 0 && (
-            <div class="overflow-x-auto" aria-busy={invoices.loading}>
+            <div class="overflow-x-auto" aria-busy={invoices.loading} tabIndex={0} role="region" aria-label="Invoices table">
               <table class="w-full text-[15px] min-w-[640px]">
                 <thead>
                   <tr class="text-left text-[13px] text-muted bg-[#fafafb] border-y border-line">

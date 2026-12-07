@@ -154,6 +154,7 @@ test.describe("layout", () => {
     await fakeServer(page);
     await page.goto("/customers");
     await expect(page.getByRole("heading", { name: "Customers" })).toBeVisible();
+    await page.waitForLoadState("networkidle"); // nothing still redrawing when Tab is pressed
     await page.keyboard.press("Tab");
     await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
     await page.keyboard.press("Control+k");
