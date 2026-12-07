@@ -33,7 +33,7 @@ describe("the uploads list", () => {
     });
     render(signedIn(<Documents />));
     const list = await screen.findByRole("region", { name: "Uploads" });
-    const first = within(list).getByRole("link", { name: /petro-canada-dec04\.jpg/ });
+    const first = await within(list).findByRole("link", { name: /petro-canada-dec04\.jpg/ });
     expect(first.getAttribute("href")).toBe("/documents/d-1");
     expect(first.textContent).toContain("Expense · 1.2 MB · Olive Grant");
     expect(within(first).getByText("Waiting for review")).toBeTruthy();
