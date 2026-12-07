@@ -290,7 +290,9 @@ def test_hostile_input_never_breaks_anything_or_shows_internals(
         nonlocal calls
         calls += 1
         r = call(owner.client, method, path, owner.headers, **kw)
-        if r.status_code >= 500 or any(leak in r.text for leak in LEAKS):
+        # QuickBooks change notices answer 503 on purpose while their secret isn't set up.
+        unset = r.status_code == 503 and r.json() == {"detail": "Webhooks are not set up."}
+        if (r.status_code >= 500 and not unset) or any(leak in r.text for leak in LEAKS):
             problems.append(f"{method} {path} {label}: {r.status_code} {r.text[:120]}")
 
     for method, route in routes(app):

@@ -24,8 +24,11 @@ Status = Literal["all", "unpaid", "paid"]
 QUIET_DAYS = 90
 SALES_TYPES = "('invoice', 'sales_receipt')"
 
+
 # Per-customer numbers, computed once per query.
-_STATS = f"""
+def _stats(only: str) -> str:
+    """The per-customer figures; `only` limits them to the customers a search matched."""
+    return f"""
 stats AS (
     SELECT customer_id,
         max(txn_date) FILTER (WHERE doc_type IN {SALES_TYPES}) AS last_purchase,
@@ -41,7 +44,7 @@ stats AS (
             WHERE doc_type = 'invoice' AND due_date < current_date - 30
         ), 0) AS overdue_30
     FROM sales_documents
-    WHERE customer_id IS NOT NULL
+    WHERE customer_id IS NOT NULL {only.format(col="customer_id")}
     GROUP BY customer_id
 ),
 specials AS (
@@ -54,13 +57,14 @@ specials AS (
         SELECT DISTINCT ON (d.customer_id, l.item_id) d.customer_id, l.item_id, l.unit_price
         FROM sales_lines l JOIN sales_documents d ON d.id = l.document_id
         WHERE d.customer_id IS NOT NULL AND l.item_id IS NOT NULL
-            AND d.doc_type IN {SALES_TYPES}
+            AND d.doc_type IN {SALES_TYPES} {only.format(col="d.customer_id")}
         ORDER BY d.customer_id, l.item_id, d.txn_date DESC, d.id DESC
     ) lp
     JOIN items i ON i.id = lp.item_id
     WHERE lp.unit_price < i.unit_price
     GROUP BY lp.customer_id
 )"""
+
 
 _COLUMNS = """
     c.id, c.display_name, c.company_name, c.email, c.phone, c.billing_city, c.billing_region,
@@ -116,8 +120,13 @@ def _match(query: str | None) -> tuple[str, str, dict[str, Any]]:
 def _base(query: str | None, include_inactive: bool) -> tuple[str, dict[str, Any]]:
     condition, rank, params = _match(query)
     active = "true" if include_inactive else "c.active"
+    # A search works out the figures only for the customers it found, not for everyone.
+    matched, only = "", ""
+    if query is not None:
+        matched = f"matched AS (SELECT c.id FROM customers c WHERE {condition} AND {active}), "
+        only = "AND {col} IN (SELECT id FROM matched)"
     sql = (
-        f"WITH {_STATS}, base AS (SELECT {_COLUMNS}, {rank} AS rank "
+        f"WITH {matched}{_stats(only)}, base AS (SELECT {_COLUMNS}, {rank} AS rank "
         "FROM customers c LEFT JOIN stats s ON s.customer_id = c.id "
         "LEFT JOIN specials sp ON sp.customer_id = c.id "
         f"WHERE {condition} AND {active})"
