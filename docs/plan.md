@@ -25,3 +25,15 @@ The full plan lives in the shared doc "PartTrail — MVP Build Plan". Progress b
 | 18 | Evals | Done |
 | 19 | UI, accessibility, speed and security tests | Done |
 | 20 | Go live | Ready: your setup steps in docs/go-live.md |
+
+## Found in local testing (2026-12-08)
+
+| # | Problem | Where | Fix | Status |
+| --- | --- | --- | --- | --- |
+| 1 | Two-step sign-in setup shows no QR code to scan. "Open in my authenticator app" only works on the phone that has the app, so on a computer the owner is stuck. | `frontend/src/screens/SignIn.tsx` (setup step) | Render `otpauth_uri` as a QR code next to the link. Generate it in the browser so the secret never goes to a third party. | Fixed |
+| 2 | The manual key is 32 characters in one unbroken string, too hard to type into an app. | `frontend/src/screens/SignIn.tsx`; secret from `backend/app/core/totp.py` | Show it in groups of 4 (`ABCD EFGH …`), add a Copy button, and keep the QR code as the main way. Keep the 160-bit key length. | Fixed |
+| 3 | `make migrate` fails on a fresh database: `role "parttrail_platform" does not exist`. The companies list is read before the platform migration creates it. | `backend/app/cli.py:214` | Migrate the platform before reading `directory.companies(...)`. | Fixed |
+| 4 | Every API call through the dev server fails with "Open your company's own address." Vite's short proxy form rewrites the Host header, so the company subdomain is lost. | `frontend/vite.config.ts` | `changeOrigin: false` on the `/api` proxy. | Fixed |
+| 5 | The Parts list showed QuickBooks service items (Catering, Venue Rental, Hours…), which are things bought or sold, not parts. | `backend/app/search/parts.py`, `frontend/src/screens/Parts.tsx` | Services hidden by default in the list, search bar and dashboard; a "Show services" switch brings them back, labelled "Service". | Fixed |
+| 6 | Running the backend DB tests with the dev `.env` loaded wipes the local app's data. The tests drop every company database and reset the platform database at `PARTTRAIL_DATABASE_URL`. | `backend/tests/db/conftest.py` | The tests refuse any database whose name doesn't end in `_test`; `make test` creates and uses `parttrail_test`. | Fixed |
+| 7 | No easy way to get realistic truck-parts data into an Intuit sandbox. | `backend/scripts/seed_qbo_sandbox.py` | Script adds suppliers, fleet customers, 22 parts with part numbers, bills and invoices (sandbox only, safe to rerun). | Done |

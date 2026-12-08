@@ -60,6 +60,23 @@ Result: http://demo.localhost:8000/settings/quickbooks?connected=1
 Status: connected | Sandbox Company_US_1
 ```
 
+## Fill the sandbox with truck-parts test data
+
+Intuit's sample company sells party supplies. To test with trucking parts instead, once the
+company is connected (in Settings or with the script above):
+
+```bash
+cd backend
+.venv/bin/python scripts/seed_qbo_sandbox.py --slug demo --dry-run   # what it would add
+.venv/bin/python scripts/seed_qbo_sandbox.py --slug demo             # add it
+.venv/bin/python -m app.cli sync-changes --slug demo                 # bring it into PartTrail
+```
+
+It adds 4 suppliers, 5 fleet customers, 22 inventory parts with part numbers (BC-3030,
+SL-221, FF-5320, AL-160…; some running low), 9 bills (some due this week, some overdue) and
+18 invoices at differing customer prices. It only runs against a sandbox connection and is
+safe to run again: anything already there is left alone. All names are invented.
+
 ## If something goes wrong
 
 | Message | Fix |
