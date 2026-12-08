@@ -29,7 +29,7 @@ make models     # the question filter's local model, once (about 90 MB)
 make migrate    # platform database, company template, every company
 make api        # API on http://localhost:8000
 make web        # web app on http://localhost:5173
-make test       # unit + API tests
+make test       # unit + API tests (in their own parttrail_test database)
 make e2e        # UI tests in a real browser (desktop + phone size)
 ```
 

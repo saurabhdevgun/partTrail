@@ -22,7 +22,7 @@ if not IN_CI:
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
-from sqlalchemy import Engine, create_engine, pool, text  # noqa: E402
+from sqlalchemy import Engine, create_engine, make_url, pool, text  # noqa: E402
 
 from app import provisioning  # noqa: E402
 from app.ai.embeddings import MiniLM  # noqa: E402
@@ -69,6 +69,12 @@ def alembic_config(url: str, section: str = "alembic") -> Config:
     return cfg
 
 
+def is_test_database(url: str) -> bool:
+    """These tests drop every company in the directory and reset the platform database, so
+    they only run against a database named for tests (CI's parttrail_test; `make test`)."""
+    return (make_url(url).database or "").endswith("_test")
+
+
 def _drop_registered(settings: Settings, platform: Engine) -> None:
     """Drop the company databases a previous (interrupted) run left behind, by name from the
     directory, so a developer's own companies on the same server are never touched."""
@@ -88,6 +94,13 @@ def engine(settings: Settings) -> Iterator[Engine]:
         if IN_CI:
             pytest.fail("PARTTRAIL_DATABASE_URL must be set in CI")
         pytest.skip("PARTTRAIL_DATABASE_URL not set")
+    if not is_test_database(DB_URL):
+        pytest.exit(
+            "Refusing to run: these tests delete every company in the database at "
+            "PARTTRAIL_DATABASE_URL. Point it at a database whose name ends in _test, "
+            "or run `make test`, which does.",
+            returncode=2,
+        )
     platform = create_engine(DB_URL, poolclass=pool.NullPool)
     _drop_registered(settings, platform)
     provisioning.drop_database(settings, TEMPLATE)
