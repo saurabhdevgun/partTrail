@@ -7,7 +7,8 @@ export default defineConfig({
   plugins: [preact(), tailwindcss()],
   server: {
     // Local dev: the browser calls /api on the same origin; Vite forwards to FastAPI.
-    proxy: { "/api": "http://localhost:8000" },
+    // Keep the browser's Host header: the API reads the company from the subdomain.
+    proxy: { "/api": { target: "http://localhost:8000", changeOrigin: false } },
   },
   build: {
     target: "es2022",
