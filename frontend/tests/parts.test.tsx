@@ -58,6 +58,22 @@ describe("Parts", () => {
     await waitFor(() => expect(window.location.search).toBe("?q=bc+3030"));
   });
 
+  it("shows QuickBooks services only when asked", async () => {
+    goTo("/parts");
+    const LABOUR = { ...AD, id: "p-14", part_number: "Labour", name: "Labour", type: "service", qty_on_hand: null };
+    const calls = server({ ...SYNC, "/api/parts": { parts: [LABOUR], total: 1 } });
+    render(signedIn(<Parts />));
+    await screen.findByRole("table");
+    expect(callsTo(calls, "/api/parts").at(-1)?.url.searchParams.get("include_services")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show services" }));
+    await waitFor(() =>
+      expect(callsTo(calls, "/api/parts").at(-1)?.url.searchParams.get("include_services")).toBe("true"),
+    );
+    expect(window.location.search).toBe("?services=1");
+    expect(screen.getByRole("button", { name: "Show services" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByText("Service").length).toBeGreaterThan(0);
+  });
+
   it("hides prices and costs by role", async () => {
     goTo("/parts");
     server({ ...SYNC, "/api/parts": { parts: [{ ...BC, list_price: null, purchase_cost: null }], total: 1 } });

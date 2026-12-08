@@ -364,6 +364,7 @@ def list_parts(
     q: SearchText = None,
     low_stock: bool = False,
     include_inactive: bool = False,
+    include_services: bool = False,
     limit: Limit = 50,
     offset: Offset = 0,
 ) -> PartListOut:
@@ -374,6 +375,7 @@ def list_parts(
             query=q,
             low_stock=low_stock,
             include_inactive=include_inactive,
+            include_services=include_services,
             limit=limit,
             offset=offset,
         )

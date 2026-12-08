@@ -67,6 +67,7 @@ def list_parts(
     query: str | None,
     low_stock: bool = False,
     include_inactive: bool = False,
+    include_services: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> PartPage:
@@ -74,6 +75,9 @@ def list_parts(
     filters = [condition]
     if not include_inactive:
         filters.append("i.active")
+    if not include_services:
+        # QuickBooks services (labour, catering, rentals) are things sold or bought, not parts.
+        filters.append("i.type <> 'service'")
     if low_stock:
         filters.append(_LOW_STOCK)
     rows = (

@@ -40,6 +40,7 @@ export function Parts() {
   const { can } = useSession();
   const q = location.params.get("q") ?? "";
   const low = location.params.get("low") === "1";
+  const services = location.params.get("services") === "1";
   const offset = Math.max(0, Number(location.params.get("offset")) || 0);
   const [text, setText] = useState(q);
   const typed = useDebounced(text.trim(), 250);
@@ -49,7 +50,7 @@ export function Parts() {
   }, [typed]);
 
   const { data, error, loading } = useApi<PartList>(
-    `/api/parts${query({ q, low_stock: low, limit: PAGE, offset })}`,
+    `/api/parts${query({ q, low_stock: low, include_services: services, limit: PAGE, offset })}`,
   );
   const prices = can("view_prices");
   const costs = can("view_costs");
@@ -81,6 +82,14 @@ export function Parts() {
           >
             Running low only
           </button>
+          <button
+            type="button"
+            aria-pressed={services}
+            onClick={() => navigate(withParams(location, { services: services ? null : "1", offset: null }))}
+            class={`rounded-full px-4 min-h-11 text-sm border whitespace-nowrap ${services ? "bg-ink text-white border-ink" : "bg-white border-[#d1d5db] text-[#374151]"}`}
+          >
+            Show services
+          </button>
         </div>
 
         {error && (
@@ -110,6 +119,7 @@ export function Parts() {
                       <Link href={`/parts/${p.id}`} class="text-ink no-underline">
                         <span class="font-semibold hover:underline">{p.part_number}</span>{" "}
                         <span class="text-muted">{p.name !== p.part_number ? p.name : ""}</span>
+                        {p.type === "service" && <span class="ml-2"><Pill>Service</Pill></span>}
                         {!p.active && <span class="ml-2"><Pill>Inactive</Pill></span>}
                       </Link>
                     </td>
@@ -128,7 +138,9 @@ export function Parts() {
                   <Link href={`/parts/${p.id}`} class="flex items-center justify-between gap-3 px-4 py-3 text-ink no-underline">
                     <span class="min-w-0">
                       <span class="font-semibold block">{p.part_number}</span>
-                      <span class="text-sm text-muted block truncate">{p.name}</span>
+                      <span class="text-sm text-muted block truncate">
+                        {p.type === "service" ? `Service · ${p.name}` : p.name}
+                      </span>
                     </span>
                     <span class="text-right shrink-0">
                       <StockPill part={p} />

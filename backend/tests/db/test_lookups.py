@@ -466,7 +466,7 @@ def numbers_of(body: dict[str, Any]) -> list[str]:
     ],
 )
 def test_part_search(owner: SignedIn, typed: str, first: str) -> None:
-    assert numbers_of(get(owner, "/api/parts", q=typed))[0] == first
+    assert numbers_of(get(owner, "/api/parts", q=typed, include_services="true"))[0] == first
 
 
 def test_exact_part_number_beats_partial(
@@ -483,14 +483,24 @@ def test_exact_part_number_beats_partial(
 
 def test_part_list(owner: SignedIn) -> None:
     body = get(owner, "/api/parts")
-    assert numbers_of(body) == ["AD-9", "BC-3030", "Labour", "SL-221"]
-    assert body["total"] == 4
+    assert numbers_of(body) == ["AD-9", "BC-3030", "SL-221"]
+    assert body["total"] == 3
     bc = body["parts"][1]
     assert bc["low_stock"] is True and bc["list_price"] == "100.0000"
     assert bc["purchase_cost"] == "62.0000"
     assert numbers_of(get(owner, "/api/parts", low_stock="true")) == ["BC-3030", "SL-221"]
     assert get(owner, "/api/parts", q="zzz")["total"] == 0
     assert get(owner, "/api/parts", q="--")["parts"] == []
+
+
+def test_services_only_on_request(owner: SignedIn) -> None:
+    # Labour is a QuickBooks service: not a part, so not in the list, the search bar or a search.
+    assert "Labour" not in numbers_of(get(owner, "/api/parts"))
+    assert get(owner, "/api/parts", q="labour")["total"] == 0
+    assert get(owner, "/api/search", q="labour")["parts"] == []
+    body = get(owner, "/api/parts", include_services="true")
+    assert numbers_of(body) == ["AD-9", "BC-3030", "Labour", "SL-221"]
+    assert body["parts"][2]["type"] == "service"
 
 
 def test_viewers_see_stock_but_not_prices(viewer: TestClient) -> None:
