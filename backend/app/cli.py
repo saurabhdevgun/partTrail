@@ -34,7 +34,7 @@ from app import audit, provisioning
 from app.ai import embeddings, question_filter
 from app.ai.tracing import make_provider
 from app.auth import service
-from app.companies import Company, CompanyDatabases, Directory
+from app.companies import Company, CompanyDatabases, Directory, admin_url
 from app.core.config import Settings
 from app.db.keystore import DbKeyStore
 from app.db.session import make_engine, tenant_transaction
@@ -211,6 +211,8 @@ def _run(
     databases: CompanyDatabases,
 ) -> int:
     if args.command == "migrate":
+        # The platform first: on a new database the companies list doesn't exist until it has run.
+        provisioning.migrate_database(admin_url(settings), section="platform")
         migrated = provisioning.migrate_all(settings, directory.companies(include_suspended=True))
         for slug in migrated.updated:
             print(f"{slug}: up to date.")

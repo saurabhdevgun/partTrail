@@ -435,3 +435,27 @@ def test_sign_in_is_logged_without_personal_data(company: Company) -> None:
     assert "wrong password!" not in out
     signed_in = [e for e in events if e["event"] == "http.request" and e.get("user")]
     assert signed_in  # requests made while signed in name the user (by id)
+
+
+def test_cli_migrates_a_new_database(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A first `migrate` on an empty server: the companies list doesn't exist until the platform
+    # migration has run, so it must run before the list is read.
+    from sqlalchemy import make_url
+
+    fresh = f"parttrail_fresh_{uuid.uuid4().hex[:8]}_test"
+    template = f"{fresh}_template"
+    admin = provisioning._admin(make_url(DB_URL))  # autocommit: CREATE DATABASE needs it
+    with admin.connect() as conn:
+        conn.exec_driver_sql(f'CREATE DATABASE "{fresh}"')
+    admin.dispose()
+    monkeypatch.setenv(
+        "PARTTRAIL_DATABASE_URL", make_url(DB_URL).set(database=fresh).render_as_string(False)
+    )
+    monkeypatch.setenv("PARTTRAIL_COMPANY_TEMPLATE_DB", template)
+    try:
+        assert cli_main(["migrate"]) == 0, capsys.readouterr().out
+    finally:
+        provisioning.drop_database(settings, template)
+        provisioning.drop_database(settings, fresh)
