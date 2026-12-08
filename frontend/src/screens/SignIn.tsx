@@ -1,5 +1,6 @@
 /** Signing in: password, then the 6-digit code from an authenticator app, or setting one up. */
 import { useEffect, useState } from "preact/hooks";
+import { QrCode } from "../components/QrCode";
 import { Button, Field, INPUT, Notice } from "../components/ui";
 import { useOnce } from "../lib/once";
 import { ApiError, api } from "../lib/api";
@@ -25,6 +26,11 @@ function value(event: Event): string {
   return (event.target as HTMLInputElement).value;
 }
 
+/** "ABCDEFGH…" → "ABCD EFGH …": easier to read and type. Authenticator apps ignore the spaces. */
+export function groupKey(secret: string): string {
+  return secret.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
+}
+
 export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   const [step, setStep] = useState<Step>(props.startAt ?? "password");
   const [email, setEmail] = useState("");
@@ -33,6 +39,17 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   const [setup, setSetup] = useState<SetupOut | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  // Copies the key without spaces, the form every authenticator app accepts.
+  const copyKey = async (secret: string) => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   const attempt = async (work: () => Promise<void>) => {
     setBusy(true);
@@ -144,15 +161,30 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
                   </p>
                   {setup ? (
                     <>
-                      <a class="text-accent font-semibold underline" href={setup.otpauth_uri}>
-                        Open in my authenticator app
-                      </a>
+                      <div class="flex flex-col items-center gap-2 py-1">
+                        <QrCode value={setup.otpauth_uri} label="QR code to add PartTrail to your authenticator app" />
+                        <p class="text-sm text-muted">Scan this with your phone's authenticator app.</p>
+                      </div>
                       <p>
-                        Or type this key into the app:{" "}
-                        <code class="break-all font-mono bg-canvas px-1.5 py-0.5 rounded">
-                          {setup.secret}
-                        </code>
+                        On this phone?{" "}
+                        <a class="text-accent font-semibold underline" href={setup.otpauth_uri}>
+                          Open in my authenticator app
+                        </a>
                       </p>
+                      <div class="flex flex-col gap-2">
+                        <p>Can't scan? Enter this key in the app instead:</p>
+                        <div class="flex items-center gap-2">
+                          <code
+                            class="flex-1 font-mono text-[15px] tracking-wide bg-canvas px-3 py-2 rounded-lg select-all"
+                            aria-label="Setup key"
+                          >
+                            {groupKey(setup.secret)}
+                          </code>
+                          <Button kind="secondary" onClick={() => void copyKey(setup.secret)}>
+                            {copied ? "Copied" : "Copy"}
+                          </Button>
+                        </div>
+                      </div>
                     </>
                   ) : (
                     !error && <p class="text-muted">Preparing your key…</p>

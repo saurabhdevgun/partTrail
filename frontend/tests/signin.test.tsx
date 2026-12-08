@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AcceptInvite, inviteToken } from "../src/screens/AcceptInvite";
-import { SignIn } from "../src/screens/SignIn";
+import { SignIn, groupKey } from "../src/screens/SignIn";
 import { goTo, json, server } from "./helpers";
 
 afterEach(() => {
@@ -53,13 +53,36 @@ describe("SignIn", () => {
     type("Email", "olive@acme.example");
     type("Password", "pw");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(await screen.findByText("JBSWY3DPEHPK3PXP")).toBeTruthy();
+    expect(await screen.findByText("JBSW Y3DP EHPK 3PXP")).toBeTruthy();
+    expect(screen.getByRole("img", { name: /QR code/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open in my authenticator app" }).getAttribute("href")).toBe(
       "otpauth://totp/x",
     );
     type("6-digit code", "654321");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() => expect(done).toHaveBeenCalledOnce());
+  });
+
+  it("shows a scannable QR code and copies the key without spaces", async () => {
+    const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    server({
+      "POST /api/auth/2fa/setup": { secret, otpauth_uri: `otpauth://totp/PartTrail:olive?secret=${secret}` },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    render(<SignIn startAt="setup" onSignedIn={() => {}} />);
+    const qr = await screen.findByRole("img", { name: /QR code/ });
+    expect(qr.querySelector("path")?.getAttribute("d")).toMatch(/^M\d/);
+    expect(screen.getByLabelText("Setup key").textContent).toBe("JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(secret));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+
+  it("groups a key in fours", () => {
+    expect(groupKey("ABCDEFGHIJ")).toBe("ABCD EFGH IJ");
+    expect(groupKey("ABCDEFGH")).toBe("ABCD EFGH");
+    expect(groupKey("AB CD")).toBe("ABCD");
   });
 
   it("can start at the code step", () => {
