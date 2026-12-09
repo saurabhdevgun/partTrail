@@ -38,6 +38,7 @@ from app.companies import Company, CompanyDatabases, Directory, admin_url
 from app.core.config import Settings
 from app.db.keystore import DbKeyStore
 from app.db.session import make_engine, tenant_transaction
+from app.documents import verify
 from app.evals import live
 from app.quickbooks import importer, retention, sync
 from app.quickbooks.oauth import IntuitOAuth
@@ -351,6 +352,7 @@ def _sync_changes(settings: Settings, companies: list[Target]) -> int:
             try:
                 client = importer.open_client(engine, cipher, oauth, http, tenant_id)
                 result = sync.sync_changes(engine, tenant_id, client)
+                checked = verify.recheck_all(engine, client, tenant_id)
             except importer.ImportBusy:
                 print(f"{tenant_slug}: an import or sync is running; skipped.")
                 continue
@@ -360,7 +362,8 @@ def _sync_changes(settings: Settings, companies: list[Target]) -> int:
                 failed = True
                 continue
             changed = sum(r.fetched for r in result.results)
-            print(f"{tenant_slug}: {result.mode}, {changed} records.")
+            confirmed = f", {checked} earlier post(s) confirmed" if checked else ""
+            print(f"{tenant_slug}: {result.mode}, {changed} records{confirmed}.")
     return 1 if failed else 0
 
 

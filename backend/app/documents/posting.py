@@ -6,8 +6,10 @@
 4. Create the Purchase, Bill, Invoice or Items, each with a request id derived from the
    document's: QuickBooks returns the record it already made for a repeated id, so a retry
    after a timeout or a crash never makes a second one.
-5. Copy what QuickBooks returned into our tables straight away (write-through), so the
-   dashboards show it without waiting for the change sync, which later finds it unchanged.
+5. Read what was made back from QuickBooks and check it is what was sent (verify.py); then
+   keep QuickBooks' stored copy in our tables straight away, so PartTrail shows what
+   QuickBooks holds without waiting for the change sync. A check that can't finish now is
+   finished by the next sync, or by "Check again".
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from app.core.keyring import TenantCipher
 from app.core.logs import get_logger
 from app.db.keystore import DbKeyStore
 from app.db.session import tenant_transaction
-from app.documents import drafts
+from app.documents import drafts, verify
 from app.documents.drafts import BillDraft, ExpenseDraft, InventoryDraft, InvoiceDraft, Known
 from app.quickbooks import importer
 from app.quickbooks.client import QboApiError, QboClient
@@ -54,6 +56,7 @@ class PostingBusy(Exception):
 class Posted:
     qbo_type: str
     qbo_ids: list[str]
+    check: verify.Check | None = None
 
 
 def load_known(conn: Connection) -> Known:
@@ -165,6 +168,8 @@ def post(
         _finish(engine, tenant_id, doc_id, "failed", error="Something went wrong. Try again.")
         raise
     _finish(engine, tenant_id, doc_id, "posted", posted=posted, user_id=user_id)
+    if posted.check is not None:
+        verify.save(engine, tenant_id, doc_id, posted.check)
     return posted
 
 
@@ -177,16 +182,17 @@ def _write(
     request_id: UUID,
 ) -> Posted:
     if isinstance(draft, InventoryDraft):
-        created = []
+        created, sent = [], []
         for n, part in enumerate(draft.parts):
             if part.existing_item_id is not None:
                 continue
-            item = client.create(
-                "Item", drafts.part_payload(draft, part, known), _sub_id(request_id, f"item:{n}")
-            )
-            created.append(item)
-        importer.apply_changes(engine, tenant_id, {"Item": created})
-        return Posted("Item", [str(i["Id"]) for i in created])
+            body = drafts.part_payload(draft, part, known)
+            created.append(client.create("Item", body, _sub_id(request_id, f"item:{n}")))
+            sent.append(body)
+        ids = [str(i["Id"]) for i in created]
+        expected = verify.digest("Item", sent)
+        check = verify.confirm(engine, client, tenant_id, "Item", ids, expected, created)
+        return Posted("Item", ids, check)
 
     party = draft.customer if isinstance(draft, InvoiceDraft) else draft.vendor
     party_kind = "Customer" if isinstance(draft, InvoiceDraft) else "Vendor"
@@ -202,7 +208,9 @@ def _write(
         party_qbo_id = str(made["Id"])
     entity, body = drafts.payload(draft, known, party_qbo_id)
     record = client.create(entity, body, str(request_id))
-    importer.apply_changes(engine, tenant_id, {entity: [record]})
+    ids = [str(record["Id"])]
+    expected = verify.digest(entity, [body])
+    check = verify.confirm(engine, client, tenant_id, entity, ids, expected, [record])
     if not isinstance(draft, ExpenseDraft):
         _refresh_stock(
             engine,
@@ -210,7 +218,7 @@ def _write(
             tenant_id,
             [known.items[line.item_id] for line in draft.item_lines if line.item_id],
         )
-    return Posted(entity, [str(record["Id"])])
+    return Posted(entity, ids, check)
 
 
 def _refresh_stock(
@@ -260,8 +268,8 @@ def _finish(
 def state(conn: Connection, doc_id: UUID) -> dict[str, Any]:
     row = conn.execute(
         text(
-            "SELECT draft_kind, post_status, qbo_type, qbo_ids, posted_at, post_error "
-            "FROM documents WHERE id = :i"
+            "SELECT draft_kind, post_status, qbo_type, qbo_ids, posted_at, post_error, "
+            "verified_at, verify_note FROM documents WHERE id = :i"
         ),
         {"i": doc_id},
     ).one()

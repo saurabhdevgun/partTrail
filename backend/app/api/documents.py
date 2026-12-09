@@ -26,7 +26,7 @@ from app.auth import service
 from app.auth.permissions import Permission, can
 from app.core.keyring import TenantCipher
 from app.db.session import tenant_transaction
-from app.documents import drafts, posting, reading, store
+from app.documents import drafts, posting, reading, store, verify
 from app.documents.sniff import MAX_BYTES, MIME, Unsupported, sniff
 from app.quickbooks.client import QboApiError
 from app.reports.money import today
@@ -337,6 +337,9 @@ class DraftOut(BaseModel):
     qbo_ids: list[str] | None
     posted_at: datetime | None
     post_error: str | None
+    # Read back from QuickBooks, found as sent, and kept in PartTrail (None: not yet / older).
+    verified_at: datetime | None = None
+    verify_note: str | None = None
 
 
 def _draft_out(conn: Any, cipher: TenantCipher, tenant_id: UUID, doc_id: UUID) -> DraftOut:
@@ -352,6 +355,8 @@ def _draft_out(conn: Any, cipher: TenantCipher, tenant_id: UUID, doc_id: UUID) -
         qbo_ids=found["qbo_ids"],
         posted_at=found["posted_at"],
         post_error=found["post_error"],
+        verified_at=found["verified_at"],
+        verify_note=found["verify_note"],
     )
 
 
@@ -478,6 +483,25 @@ def post_to_quickbooks(
             ip=client_ip(request),
             details={"qbo_type": posted.qbo_type, "qbo_ids": posted.qbo_ids},
         )
+        return _draft_out(conn, cipher, tenant_id, doc_id)
+
+
+@router.post("/{doc_id}/check", response_model=DraftOut)
+def check_again(
+    doc_id: UUID,
+    auth: UploaderDep,
+    engine: EngineDep,
+    cipher: CipherDep,
+    oauth: OAuthDep,
+    http: HttpDep,
+) -> DraftOut:
+    """Read a posted record back from QuickBooks again, when the first check couldn't finish."""
+    _detail(auth, engine, cipher, doc_id)
+    tenant_id = auth.tenant.id
+    client = open_client_or_explain(engine, cipher, oauth, http, tenant_id)
+    if verify.recheck(engine, client, tenant_id, doc_id) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "There's nothing to check for this one.")
+    with tenant_transaction(engine, tenant_id) as conn:
         return _draft_out(conn, cipher, tenant_id, doc_id)
 
 

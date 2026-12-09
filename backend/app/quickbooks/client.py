@@ -110,13 +110,20 @@ class QboClient:
 
     def items(self, ids: list[str]) -> list[dict[str, Any]]:
         """The current records of these items, for their stock counts after a sale or purchase."""
+        return self.records("Item", ids)
+
+    def records(self, entity: str, ids: list[str]) -> list[dict[str, Any]]:
+        """The stored records of one type by id: e.g. to read back what was just written."""
+        if not _ENTITY_RE.match(entity):
+            raise ValueError(f"not a QuickBooks entity name: {entity!r}")
         wanted = sorted(set(ids))
         if not wanted:
             return []
         if not all(i.isdigit() for i in wanted):
-            raise ValueError("QuickBooks item ids are digits")
+            raise ValueError("QuickBooks ids are digits")
         listed = ", ".join(f"'{i}'" for i in wanted)
-        statement = f"SELECT * FROM Item WHERE Id IN ({listed})"  # noqa: S608 - digits only
+        # QuickBooks' query language; the name is checked above and the ids are digits only.
+        statement = f"SELECT * FROM {entity} WHERE Id IN ({listed})"  # noqa: S608
         found = self.query(statement, max_results=len(wanted))
         return [r for r in found if isinstance(r, dict)]
 
