@@ -131,9 +131,11 @@ function FileCard({ doc }: { doc: DocumentDetail }) {
   );
 }
 
+const AS: Record<string, string> = { Purchase: "an expense", Invoice: "an invoice", Bill: "a bill", Item: "new parts" };
+
 function Posted({ out, checking, onCheck }: { out: DraftOut; checking: boolean; onCheck: () => void }) {
   const ids = out.qbo_ids?.join(", ");
-  const what = out.qbo_type ? ` as ${out.qbo_type === "Purchase" ? "an expense" : out.qbo_type.toLowerCase()}` : "";
+  const what = out.qbo_type ? ` as ${AS[out.qbo_type] ?? out.qbo_type.toLowerCase()}` : "";
   return (
     <div class="flex flex-col gap-2">
       <Notice tone="ok">
