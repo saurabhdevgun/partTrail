@@ -446,3 +446,11 @@ class TestItems:
         client, _, _ = connected(fake, oauth)
         with pytest.raises(ValueError, match="digits"):
             client.items(["1') OR ('1'='1"])
+
+    def test_reads_back_any_record_by_id(self, fake: FakeIntuit, oauth: IntuitOAuth) -> None:
+        client, _, _ = connected(fake, oauth)
+        client.records("Invoice", ["9001"])
+        query = fake.requests[-1].url.params["query"]
+        assert query == "SELECT * FROM Invoice WHERE Id IN ('9001') STARTPOSITION 1 MAXRESULTS 1"
+        with pytest.raises(ValueError, match="entity"):
+            client.records("Invoice; DROP", ["1"])

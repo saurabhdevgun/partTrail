@@ -56,7 +56,7 @@ class PostingBusy(Exception):
 class Posted:
     qbo_type: str
     qbo_ids: list[str]
-    check: verify.Check | None = None
+    check: verify.Check  # read back from QuickBooks, compared, kept in our tables
 
 
 def load_known(conn: Connection) -> Known:
@@ -168,8 +168,7 @@ def post(
         _finish(engine, tenant_id, doc_id, "failed", error="Something went wrong. Try again.")
         raise
     _finish(engine, tenant_id, doc_id, "posted", posted=posted, user_id=user_id)
-    if posted.check is not None:
-        verify.save(engine, tenant_id, doc_id, posted.check)
+    verify.save(engine, tenant_id, doc_id, posted.check)
     return posted
 
 

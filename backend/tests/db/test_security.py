@@ -76,6 +76,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("GET", "/api/documents/{doc_id}/draft"): P.UPLOAD_DOCUMENTS,
     ("PUT", "/api/documents/{doc_id}/draft"): P.UPLOAD_DOCUMENTS,
     ("POST", "/api/documents/{doc_id}/post"): P.POST_TO_QUICKBOOKS,
+    ("POST", "/api/documents/{doc_id}/check"): P.UPLOAD_DOCUMENTS,
     ("GET", "/api/money/daily"): P.VIEW_MONEY,
     ("GET", "/api/money/today"): P.VIEW_MONEY,
     ("GET", "/api/money/bills"): P.VIEW_EXPENSES,
