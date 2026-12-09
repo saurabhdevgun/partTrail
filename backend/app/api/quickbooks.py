@@ -34,6 +34,7 @@ from app.companies import CompanyDatabases, Directory
 from app.core.keyring import TenantCipher
 from app.core.logs import get_logger
 from app.db.session import tenant_transaction
+from app.documents import verify
 from app.quickbooks import connection as qbo
 from app.quickbooks import importer, retention, sync, webhooks
 from app.quickbooks.client import QboApiError, QboClient
@@ -371,6 +372,24 @@ def start_import(
     return {"started": True}
 
 
+@router.post("/sync", status_code=status.HTTP_202_ACCEPTED)
+def sync_now(
+    background: BackgroundTasks,
+    auth: OwnerDep,
+    engine: EngineDep,
+    cipher: CipherDep,
+    oauth: OAuthDep,
+    http: HttpDep,
+) -> dict[str, bool]:
+    """Fetch what changed in QuickBooks now, instead of waiting for the 15-minute sync. Also
+    finishes any read-back check of a post that couldn't finish."""
+    tenant_id = auth.tenant.id
+    open_client_or_explain(engine, cipher, oauth, http, tenant_id)  # connected? say so now
+    sync.request_sync(engine, tenant_id)  # a sync already running goes round once more
+    background.add_task(run_sync, engine, tenant_id, cipher, oauth, http)
+    return {"started": True}
+
+
 def run_import(
     engine: Engine, tenant_id: UUID, client: QboClient, actor: UUID, ip: str | None
 ) -> None:
@@ -471,6 +490,7 @@ def run_sync(
     try:
         client = importer.open_client(engine, cipher, oauth, http, tenant_id)
         sync.sync_changes(engine, tenant_id, client)
+        verify.recheck_all(engine, client, tenant_id)  # posts whose read-back couldn't finish
     except importer.ImportBusy:
         return  # the run in progress sees the request and goes round again
     except Exception as exc:

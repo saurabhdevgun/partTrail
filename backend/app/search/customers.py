@@ -387,3 +387,79 @@ def part_summary(conn: Connection, customer_id: UUID, item_ids: list[UUID]) -> d
         "average_price": row["average_price"],
         **(dict(last) if last else {}),
     }
+
+
+@dataclass(frozen=True)
+class Page:
+    rows: list[dict[str, Any]]
+    total: int
+
+
+def customer_parts(
+    conn: Connection,
+    customer_id: UUID,
+    *,
+    special_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> Page:
+    """Each part this customer has bought: how often, how many, and the last price paid
+    against the list price. special_only: just the parts last sold below list (the customer's
+    special prices), biggest discount first; otherwise most recently bought first."""
+    order = "diff_pct, part_number" if special_only else "last_sold_on DESC, part_number"
+    rows = (
+        conn.execute(
+            text(
+                f"""
+WITH lines AS (
+    SELECT l.item_id, d.id AS doc_id, d.doc_number, d.txn_date, l.qty, l.unit_price
+    FROM sales_lines l JOIN sales_documents d ON d.id = l.document_id
+    WHERE d.customer_id = :customer AND l.item_id IS NOT NULL AND d.doc_type IN {SALES_TYPES}
+),
+last AS (
+    SELECT DISTINCT ON (item_id) item_id, unit_price AS last_price, txn_date AS last_sold_on,
+        doc_number AS last_doc_number, doc_id AS last_document_id
+    FROM lines ORDER BY item_id, txn_date DESC, doc_id DESC
+),
+totals AS (
+    SELECT item_id, count(DISTINCT doc_id) AS invoices, coalesce(sum(qty), 0) AS qty
+    FROM lines GROUP BY item_id
+),
+found AS (
+    SELECT i.id, i.part_number, i.name, i.unit_price AS list_price, t.invoices, t.qty,
+        last.last_price, last.last_sold_on, last.last_doc_number, last.last_document_id,
+        round((last.last_price - i.unit_price) / nullif(i.unit_price, 0) * 100, 2) AS diff_pct
+    FROM totals t JOIN last USING (item_id) JOIN items i ON i.id = t.item_id
+)
+SELECT *, count(*) OVER () AS total_rows FROM found
+WHERE NOT CAST(:special AS boolean) OR last_price < list_price
+ORDER BY {order} LIMIT :limit OFFSET :offset
+"""  # noqa: S608 - fixed SQL; the order is one of two constants above
+            ),
+            {"customer": customer_id, "special": special_only, "limit": limit, "offset": offset},
+        )
+        .mappings()
+        .all()
+    )
+    total = int(rows[0]["total_rows"]) if rows else 0
+    return Page([dict(r) for r in rows], total)
+
+
+def customer_payments(
+    conn: Connection, customer_id: UUID, *, limit: int = 50, offset: int = 0
+) -> Page:
+    """Payments received from this customer, newest first."""
+    rows = (
+        conn.execute(
+            text(
+                "SELECT id, txn_date, total, currency, payment_method, "
+                "count(*) OVER () AS total_rows FROM payments "
+                "WHERE customer_id = :customer AND payment_type = 'customer_payment' "
+                "ORDER BY txn_date DESC, id LIMIT :limit OFFSET :offset"
+            ),
+            {"customer": customer_id, "limit": limit, "offset": offset},
+        )
+        .mappings()
+        .all()
+    )
+    return Page([dict(r) for r in rows], int(rows[0]["total_rows"]) if rows else 0)

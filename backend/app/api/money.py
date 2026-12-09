@@ -267,6 +267,9 @@ class DashboardOut(BaseModel):
     revenue: RevenueOut | None
     low_stock: list[LowStockOut] | None
     top_customers: list[TopCustomerOut] | None
+    # upload_documents: uploads and typed entries waiting for someone to check and send
+    # (this person's own, unless they may see everyone's)
+    to_review: int | None = None
 
 
 @router.get("/dashboard", response_model=DashboardOut)
@@ -289,6 +292,16 @@ def dashboard(auth: FullSessionDep, engine: EngineDep) -> DashboardOut:
         if _may(auth, Permission.VIEW_MONEY) and _may(auth, Permission.VIEW_CUSTOMERS):
             top = money.top_customers(conn, day.replace(day=1), day, DASHBOARD_LIST)
             panels["top_customers"] = [TopCustomerOut(**row) for row in top]
+        if _may(auth, Permission.UPLOAD_DOCUMENTS):
+            mine = None if _may(auth, Permission.VIEW_EXPENSES) else auth.session.user_id
+            panels["to_review"] = conn.execute(
+                text(
+                    "SELECT count(*) FROM documents WHERE status = 'read' "
+                    "AND (post_status IS NULL OR post_status = 'failed') "
+                    "AND (CAST(:u AS uuid) IS NULL OR uploaded_by = :u)"
+                ),
+                {"u": mine},
+            ).scalar_one()
     return DashboardOut(
         day=day,
         synced_up_to=synced,
@@ -297,6 +310,7 @@ def dashboard(auth: FullSessionDep, engine: EngineDep) -> DashboardOut:
         revenue=panels.get("revenue"),
         low_stock=panels.get("low_stock"),
         top_customers=panels.get("top_customers"),
+        to_review=panels.get("to_review"),
     )
 
 

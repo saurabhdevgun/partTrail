@@ -11,12 +11,14 @@ screens can use one shape for everyone.
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 
 from app.api.deps import Auth, EngineDep, FullSessionDep, require
@@ -139,6 +141,74 @@ def list_customers(
             special_prices=page.counts["special_prices"] if prices else None,
             quiet=page.counts["quiet"],
         ),
+    )
+
+
+EXPORT_MAX = 10_000
+_FORMULA = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _cell(value: Any) -> str:
+    """A spreadsheet cell as text. Anything a spreadsheet would run as a formula gets a leading
+    quote, so a customer named "=HYPERLINK(...)" stays plain text (CSV injection)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):  # numbers and dates: a minus sign is just a minus sign
+        return str(value)
+    return "'" + value if value.startswith(_FORMULA) else value
+
+
+@router.get("/customers/export", response_class=Response)
+def export_customers(
+    auth: CustomersDep,
+    engine: EngineDep,
+    q: SearchText = None,
+    filter: cust.Filter = "all",  # noqa: A002 - the query parameter's public name
+    sort: cust.Sort = "name",
+    include_inactive: bool = False,
+) -> Response:
+    """The customer list as a CSV file for Excel or Google Sheets: the same search and filter
+    as the screen, and only the columns this role may see."""
+    money = _may(auth, Permission.VIEW_MONEY)
+    prices = _may(auth, Permission.VIEW_PRICES)
+    if (filter == "owes" or sort == "owes") and not money:
+        raise _refuse("Your role can't see what customers owe.")
+    if filter == "special_prices" and not prices:
+        raise _refuse("Your role can't see prices.")
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        page = cust.list_customers(
+            conn,
+            query=q,
+            filter_=filter,
+            sort=sort,
+            limit=EXPORT_MAX,
+            include_inactive=include_inactive,
+            counts=False,
+        )
+    heads = ["Customer", "Company", "Email", "Phone", "City", "Province", "Active", "Last purchase"]
+    if prices:
+        heads.append("Special prices")
+    if money:
+        heads += ["Owes you", "Sales this year"]
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\r\n")
+    writer.writerow(heads)
+    for row in page.rows:
+        c = _customer(auth, row)
+        cells = [c["display_name"], c["company_name"], c["email"], c["phone"], c["city"],
+                 c["region"], "yes" if c["active"] else "no", c["last_purchase"]]  # fmt: skip
+        if prices:
+            cells.append(c["special_prices"])
+        if money:
+            cells += [c["owes"], c["sales_this_year"]]
+        writer.writerow([_cell(v) for v in cells])
+    return Response(
+        "\ufeff" + out.getvalue(),  # the mark tells Excel the file is UTF-8 (accents, etc.)
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="customers.csv"',
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
@@ -285,6 +355,107 @@ def customer_invoices(
     )
 
 
+class CustomerPartOut(BaseModel):
+    id: UUID
+    part_number: str
+    name: str
+    invoices: int
+    qty: Decimal
+    last_price: Decimal | None
+    list_price: Decimal | None
+    diff_from_list_pct: Decimal | None
+    last_sold_on: date
+    last_doc_number: str | None
+    last_document_id: UUID
+
+
+class CustomerPartsOut(BaseModel):
+    parts: list[CustomerPartOut]
+    total: int
+
+
+@router.get("/customers/{customer_id}/parts", response_model=CustomerPartsOut)
+def customer_parts(
+    auth: PricesDep,
+    engine: EngineDep,
+    customer_id: UUID,
+    special: bool = False,
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> CustomerPartsOut:
+    """The parts this customer buys, with the last price they paid. ?special=true: only those
+    last sold below the list price (their special prices), biggest discount first."""
+    if not _may(auth, Permission.VIEW_CUSTOMERS):
+        raise _refuse("Your role can't see customers.")
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        if cust.get_customer(conn, customer_id) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such customer.")
+        page = cust.customer_parts(
+            conn, customer_id, special_only=special, limit=limit, offset=offset
+        )
+    return CustomerPartsOut(
+        parts=[
+            CustomerPartOut(
+                id=r["id"],
+                part_number=r["part_number"],
+                name=r["name"],
+                invoices=r["invoices"],
+                qty=r["qty"],
+                last_price=r["last_price"],
+                list_price=r["list_price"],
+                diff_from_list_pct=r["diff_pct"],
+                last_sold_on=r["last_sold_on"],
+                last_doc_number=r["last_doc_number"],
+                last_document_id=r["last_document_id"],
+            )
+            for r in page.rows
+        ],
+        total=page.total,
+    )
+
+
+class PaymentOut(BaseModel):
+    id: UUID
+    txn_date: date
+    total: Decimal
+    currency: str
+    method: str | None
+
+
+class PaymentsOut(BaseModel):
+    payments: list[PaymentOut]
+    total: int
+
+
+MoneyDep = Annotated[Auth, Depends(require(Permission.VIEW_MONEY))]
+
+
+@router.get("/customers/{customer_id}/payments", response_model=PaymentsOut)
+def customer_payments(
+    auth: MoneyDep, engine: EngineDep, customer_id: UUID, limit: Limit = 50, offset: Offset = 0
+) -> PaymentsOut:
+    """Payments received from this customer, newest first."""
+    if not _may(auth, Permission.VIEW_CUSTOMERS):
+        raise _refuse("Your role can't see customers.")
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        if cust.get_customer(conn, customer_id) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such customer.")
+        page = cust.customer_payments(conn, customer_id, limit=limit, offset=offset)
+    return PaymentsOut(
+        payments=[
+            PaymentOut(
+                id=r["id"],
+                txn_date=r["txn_date"],
+                total=r["total"],
+                currency=r["currency"].strip(),
+                method=r["payment_method"],
+            )
+            for r in page.rows
+        ],
+        total=page.total,
+    )
+
+
 def _summary(row: dict[str, Any]) -> PartSummaryOut:
     return PartSummaryOut(
         invoices=row["invoices"],
@@ -333,6 +504,9 @@ class PriceRangeOut(BaseModel):
 
 class PartDetailOut(PartOut):
     last_bought: LastBoughtOut | None  # view_costs
+    # view_costs: what it cost on average, weighted by quantity, over the last 12 months
+    average_cost: Decimal | None = None
+    average_cost_purchases: int | None = None
     customer_prices: PriceRangeOut | None  # view_prices
 
 
@@ -394,6 +568,8 @@ def get_part(auth: InventoryDep, engine: EngineDep, item_id: UUID) -> PartDetail
     return PartDetailOut(
         **_part(auth, row),
         last_bought=LastBoughtOut(**last) if last and costs else None,
+        average_cost=row["average_cost"] if costs else None,
+        average_cost_purchases=row["average_cost_purchases"] if costs else None,
         customer_prices=PriceRangeOut(**row["customer_prices"]) if prices else None,
     )
 

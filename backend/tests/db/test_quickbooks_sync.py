@@ -394,3 +394,24 @@ def test_job_skips_companies_without_quickbooks(
 def test_job_http_client_never_follows_redirects() -> None:
     with cli.make_http() as http:
         assert http.follow_redirects is False
+
+
+# ---------------------------------------------------------------------------------------------
+# Sync now (Settings)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_sync_now_fetches_changes_at_once(
+    owner: SignedIn, company: Company, intuit: FakeIntuit
+) -> None:
+    intuit.change(intuit.realm, "Vendor", {"Id": "6", "DisplayName": "Northern Axle Co."})
+    r = owner.client.post(f"{BASE}/sync", headers=owner.headers)
+    assert r.status_code == 202 and r.json() == {"started": True}
+    assert scalar(company, "SELECT count(*) FROM vendors") == 2  # ran after the answer
+
+
+def test_sync_now_needs_quickbooks_and_the_owner(
+    app: FastAPI, owner: SignedIn, company: Company
+) -> None:
+    owner.client.post(f"{BASE}/disconnect", headers=owner.headers)
+    assert owner.client.post(f"{BASE}/sync", headers=owner.headers).status_code == 409

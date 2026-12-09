@@ -32,6 +32,7 @@ class UserOut(BaseModel):
     is_active: bool
     totp_enabled: bool
     last_login_at: datetime | None
+    last_active_at: datetime | None = None  # last sign-in or last page they used, the later
 
 
 class InviteIn(BaseModel):
@@ -49,8 +50,10 @@ def list_users(auth: ManagerDep, engine: EngineDep) -> list[UserOut]:
     with tenant_transaction(engine, auth.tenant.id) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, email, full_name, role, is_active, totp_enabled, last_login_at "
-                "FROM users ORDER BY lower(full_name), email"
+                "SELECT u.id, u.email, u.full_name, u.role, u.is_active, u.totp_enabled, "
+                "u.last_login_at, greatest(u.last_login_at, (SELECT max(s.last_seen_at) "
+                "FROM sessions s WHERE s.user_id = u.id)) AS last_active_at "
+                "FROM users u ORDER BY lower(u.full_name), u.email"
             )
         ).all()
     return [UserOut.model_validate(row._asdict()) for row in rows]
