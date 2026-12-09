@@ -12,7 +12,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import datetime
-from typing import Annotated, Any
+from decimal import Decimal
+from typing import Annotated, Any, cast
 from urllib.parse import quote, unquote
 from uuid import UUID
 
@@ -28,6 +29,7 @@ from app.db.session import tenant_transaction
 from app.documents import drafts, posting, reading, store
 from app.documents.sniff import MAX_BYTES, MIME, Unsupported, sniff
 from app.quickbooks.client import QboApiError
+from app.reports.money import today
 
 from .ai import GatewayDep, explained_failures
 from .deps import Auth, CipherDep, EngineDep, SettingsDep, client_ip, require
@@ -52,14 +54,15 @@ def _sees_everything(auth: Auth) -> bool:
 class SummaryOut(BaseModel):
     id: UUID
     filename: str
-    file_type: str
-    size_bytes: int
+    file_type: str | None
+    size_bytes: int | None
     status: str
     guess: str | None
     uploaded_by_name: str | None
     created_at: datetime
     error: str | None
     post_status: str | None
+    source: str
 
 
 class UploadOut(BaseModel):
@@ -93,6 +96,7 @@ def _summary_out(s: store.Summary) -> SummaryOut:
         created_at=s.created_at,
         error=s.error,
         post_status=s.post_status,
+        source=s.source,
     )
 
 
@@ -162,6 +166,103 @@ async def upload(
             read_in_background, engine, cipher, tenant_id, saved.id, settings.ocr_languages
         )
     return UploadOut(id=saved.id, status=state, duplicate=saved.duplicate)
+
+
+# ---------------------------------------------------------------------------------------------
+# Typed in by hand: an invoice, bill, expense or new part without uploading a file
+# ---------------------------------------------------------------------------------------------
+
+
+class NewEntryIn(BaseModel):
+    kind: drafts.Kind
+    customer_id: UUID | None = None  # an invoice started from a customer's page
+    item_id: UUID | None = None  # an invoice started from a part's page
+
+
+class NewEntryOut(BaseModel):
+    id: UUID
+
+
+def _pick(rows: list[Any], *words: str) -> UUID | None:
+    """The account to start with: the only one there is, else the one named like QuickBooks'
+    own default (e.g. "Inventory Asset"). The person can change it before posting."""
+    if len(rows) == 1:
+        return cast(UUID, rows[0].id)
+    for row in rows:
+        if any(word in row.name.lower() for word in words):
+            return cast(UUID, row.id)
+    return None
+
+
+def starting_draft(conn: Any, body: NewEntryIn) -> drafts.AnyDraft:
+    """A blank draft of this kind, with what can safely be filled in already."""
+    on = today(conn)
+    if body.kind == "inventory":
+        accounts = conn.execute(
+            text(
+                "SELECT id, coalesce(fully_qualified_name, name) AS name, account_type AS type "
+                "FROM accounts WHERE active AND qbo_id IS NOT NULL ORDER BY 2"
+            )
+        ).all()
+
+        def of(kind: str) -> list[Any]:
+            return [a for a in accounts if a.type == kind]
+
+        return drafts.InventoryDraft(
+            date=on,
+            income_account_id=_pick(of("Income"), "sales of product", "sales"),
+            expense_account_id=_pick(of("Cost of Goods Sold"), "cost of goods sold"),
+            asset_account_id=_pick(of("Other Current Asset"), "inventory"),
+            parts=[drafts.NewPart()],
+        )
+    if body.kind == "invoice":
+        customer = drafts.Party()
+        if body.customer_id is not None:
+            name = conn.execute(
+                text("SELECT display_name FROM customers WHERE id = :i"), {"i": body.customer_id}
+            ).scalar_one_or_none()
+            if name is not None:
+                customer = drafts.Party(id=body.customer_id, name=name[:100])
+        line = drafts.ItemLine()
+        if body.item_id is not None:
+            part = conn.execute(
+                text("SELECT id, part_number, name, unit_price FROM items WHERE id = :i"),
+                {"i": body.item_id},
+            ).one_or_none()
+            if part is not None:
+                line = drafts.ItemLine(
+                    item_id=part.id,
+                    part_number=(part.part_number or "")[:100],
+                    description=(part.name or "")[:1000],
+                    unit_price=part.unit_price or Decimal("0"),
+                )
+        return drafts.InvoiceDraft(date=on, customer=customer, item_lines=[line])
+    if body.kind == "bill":
+        return drafts.BillDraft(date=on, lines=[drafts.AccountLine()])
+    return drafts.ExpenseDraft(date=on, tax_inclusive=True, lines=[drafts.AccountLine()])
+
+
+@router.post("/new", response_model=NewEntryOut, status_code=status.HTTP_201_CREATED)
+def new_entry(
+    body: NewEntryIn, request: Request, auth: UploaderDep, engine: EngineDep, cipher: CipherDep
+) -> NewEntryOut:
+    """Start an invoice, bill, expense or new parts by hand. Like an upload's draft, it is
+    checked and confirmed before anything goes to QuickBooks."""
+    tenant_id = auth.tenant.id
+    with tenant_transaction(engine, tenant_id) as conn:
+        doc_id = store.create_typed(conn, cipher, tenant_id, auth.session.user_id, body.kind)
+        posting.save_draft(conn, cipher, tenant_id, doc_id, starting_draft(conn, body))
+        service.audit(
+            conn,
+            tenant_id,
+            "document_typed",
+            actor=auth.session.user_id,
+            entity="document",
+            entity_id=str(doc_id),
+            ip=client_ip(request),
+            details={"kind": body.kind},
+        )
+    return NewEntryOut(id=doc_id)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -272,6 +373,8 @@ def make_draft(
 ) -> DraftOut:
     """The AI reads the document into a draft (one AI call). Replaces any earlier draft."""
     found = _detail(auth, engine, cipher, doc_id)
+    if found.summary.source == "typed":
+        raise HTTPException(status.HTTP_409_CONFLICT, "There's no file to read: fill it in here.")
     if found.summary.status != "read" or found.result is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "The document hasn't been read yet.")
     _not_posted(found, engine, auth.tenant.id)
@@ -420,7 +523,8 @@ def download(doc_id: UUID, auth: UploaderDep, engine: EngineDep, cipher: CipherD
     _detail(auth, engine, cipher, doc_id)  # exists and may be seen
     with tenant_transaction(engine, auth.tenant.id) as conn:
         found = store.original(conn, cipher, auth.tenant.id, doc_id)
-    assert found is not None  # noqa: S101 - checked just above
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This was typed in: there's no file.")
     name, file_type, data = found
     return Response(
         data,

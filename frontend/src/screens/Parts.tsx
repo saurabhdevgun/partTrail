@@ -1,5 +1,6 @@
 /** Parts: search by part number (typed any way) or name, and see what is running low. */
 import { useEffect, useState } from "preact/hooks";
+import { NewEntryButton } from "../components/NewEntry";
 import { PageTitle, Shell } from "../components/Shell";
 import { Card, Empty, Icon, INPUT, Loading, Notice, Pager, Pill } from "../components/ui";
 import { query } from "../lib/api";
@@ -57,7 +58,9 @@ export function Parts() {
 
   return (
     <Shell section="parts">
-      <PageTitle title="Parts" detail={data ? `${data.total} part${data.total === 1 ? "" : "s"}` : " "} />
+      <PageTitle title="Parts" detail={data ? `${data.total} part${data.total === 1 ? "" : "s"}` : " "}>
+        {can("upload_documents") && <NewEntryButton kind="inventory" />}
+      </PageTitle>
       <Card class="overflow-hidden" label="Part list">
         <div class="p-4 flex flex-col sm:flex-row gap-3 border-b border-line">
           <label for="part-search" class="sr-only">Search parts by part number or name</label>

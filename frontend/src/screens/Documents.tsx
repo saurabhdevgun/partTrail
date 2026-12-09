@@ -1,6 +1,7 @@
 /** Receipts & bills: upload files, then see each one read and waiting for review. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { PageTitle, Shell } from "../components/Shell";
+import { NewEntryButton } from "../components/NewEntry";
 import { Card, Empty, Icon, Loading, Notice, Pill, Spinner, type Tone } from "../components/ui";
 import { useOnce } from "../lib/once";
 import { ApiError, uploadFile } from "../lib/api";
@@ -11,14 +12,16 @@ import { ACCEPT, fileProblem, MAX_FILES } from "../lib/files";
 export interface DocumentSummary {
   id: string;
   filename: string;
-  file_type: string;
-  size_bytes: number;
+  file_type: string | null;
+  size_bytes: number | null;
   status: "received" | "reading" | "read" | "failed";
   guess: string | null;
   uploaded_by_name: string | null;
   created_at: string;
   error: string | null;
   post_status: "posting" | "posted" | "failed" | null;
+  /** upload, or typed: made by hand with no file. */
+  source: "upload" | "typed";
 }
 
 export const GUESSES: Record<string, string> = {
@@ -113,6 +116,16 @@ export function Documents() {
     <Shell section="documents">
       <PageTitle title="Receipts & bills" detail="Nothing goes to QuickBooks until someone checks it and confirms." />
 
+      <Card label="Type one in" class="p-4 flex flex-col gap-3">
+        <p class="text-[15px]">No file? Type it in yourself:</p>
+        <div class="flex flex-wrap gap-2">
+          <NewEntryButton kind="invoice" style="primary" />
+          <NewEntryButton kind="inventory" />
+          <NewEntryButton kind="bill" />
+          <NewEntryButton kind="expense" />
+        </div>
+      </Card>
+
       <div
         class={`rounded-2xl border-2 border-dashed p-6 flex flex-col items-center gap-3 text-center ${dragging ? "border-accent bg-accent-soft" : "border-[#d1d5db] bg-white"}`}
         onDragOver={(e) => {
@@ -199,7 +212,8 @@ export function Documents() {
                   >
                     <span class="font-medium break-all flex-1 min-w-[12rem]">{doc.filename}</span>
                     <span class="text-sm text-muted">
-                      {doc.guess ? GUESSES[doc.guess] ?? doc.guess : doc.file_type.toUpperCase()} · {size(doc.size_bytes)}
+                      {doc.guess ? GUESSES[doc.guess] ?? doc.guess : (doc.file_type ?? "").toUpperCase()} ·{" "}
+                      {doc.source === "typed" ? "Typed in" : size(doc.size_bytes ?? 0)}
                       {doc.uploaded_by_name ? ` · ${doc.uploaded_by_name}` : ""} · {when.format(new Date(doc.created_at))}
                     </span>
                     <Pill tone={pill.tone}>{pill.label}</Pill>
