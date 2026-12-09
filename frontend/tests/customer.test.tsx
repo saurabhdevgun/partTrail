@@ -236,7 +236,8 @@ describe("Customer", () => {
     expect(table.textContent).not.toContain("Status");
     expect(screen.queryByText("Owes you")).toBeNull();
     expect(screen.queryByRole("group", { name: "Paid or not" })).toBeNull();
-    expect(screen.getByText("Special prices")).toBeTruthy();
+    expect(screen.getAllByText("Special prices").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("tab", { name: /Payments/ })).toBeNull(); // money: no
   });
 
   it("shows only the customer to roles without prices", async () => {
