@@ -208,3 +208,25 @@ def test_the_15_minute_job_finishes_open_checks(
     assert cli.main(["sync-changes", "--slug", company.slug]) == 0
     assert "1 earlier post(s) confirmed" in capsys.readouterr().out
     assert draft_of(owner, doc_id)["verified_at"]
+
+
+def test_checking_again_while_quickbooks_is_still_away(
+    owner: SignedIn, company: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_id = invoice(owner, company)
+
+    def down(*_a: object) -> None:
+        raise httpx.ConnectError("QuickBooks went away")
+
+    monkeypatch.setattr(RECORDS, down)
+    assert post(owner, doc_id).json()["verify_note"] == verify.NOT_READ_BACK
+    again = owner.client.post(f"{DOCS}/{doc_id}/check", headers=owner.headers).json()
+    assert again["verify_note"] == verify.NOT_READ_BACK and again["verified_at"] is None
+
+
+def test_quickbooks_has_it_but_our_tables_do_not(
+    owner: SignedIn, company: Company, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_id = invoice(owner, company)
+    monkeypatch.setattr(verify, "_kept_by_us", lambda *_a: False)
+    assert post(owner, doc_id).json()["verify_note"] == verify.NOT_KEPT
