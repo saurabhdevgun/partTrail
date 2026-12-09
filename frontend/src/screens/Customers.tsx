@@ -68,7 +68,16 @@ export function Customers() {
       <PageTitle
         title="Customers"
         detail={data ? `${data.counts.all} customer${data.counts.all === 1 ? "" : "s"}` : " "}
-      />
+      >
+        <a
+          href={`/api/customers/export${query({ q, filter: filter === "all" ? null : filter })}`}
+          download="customers.csv"
+          class="inline-flex items-center gap-2 rounded-xl px-4 min-h-11 font-semibold bg-white border border-[#d1d5db] text-ink no-underline hover:bg-canvas"
+        >
+          <Icon name="upload" size={18} class="rotate-180" />
+          Export list
+        </a>
+      </PageTitle>
       <Card class="overflow-hidden" label="Customer list">
         <div class="p-4 flex flex-col gap-3 border-b border-line">
           <label for="customer-search" class="sr-only">

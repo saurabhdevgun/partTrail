@@ -3,6 +3,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { AreaChart, Sparkline } from "../components/Chart";
+import { NeedsAttention, SnapReceipt } from "../components/NeedsAttention";
 import { PageTitle, Shell } from "../components/Shell";
 import { Card, Empty, Loading, Notice, Pill, Segments } from "../components/ui";
 import { query } from "../lib/api";
@@ -40,6 +41,7 @@ interface Dashboard {
   revenue: { this_month: string; last_month_to_date: string; change_pct: string | null } | null;
   low_stock: { id: string; part_number: string; name: string; qty_on_hand: string | null }[] | null;
   top_customers: { customer_id: string; customer_name: string; sales: string }[] | null;
+  to_review?: number | null;
 }
 
 interface Revenue {
@@ -148,6 +150,8 @@ export function Home() {
       {!data && !error && <Loading />}
       {data && (
         <>
+          {can("upload_documents") && <SnapReceipt />}
+          <NeedsAttention data={{ bills: data.bills?.bills ?? null, low_stock: data.low_stock, to_review: data.to_review ?? null }} />
           {(data.today || data.bills || data.revenue) && (
             <section aria-label="Key numbers" class="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
               {data.today && (

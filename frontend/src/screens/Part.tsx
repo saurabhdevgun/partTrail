@@ -13,6 +13,9 @@ import type { PartRow } from "./Parts";
 interface PartDetail extends PartRow {
   last_bought: { txn_date: string; vendor: string | null; qty: string | null; unit_cost: string | null } | null;
   customer_prices: { customers: number; lowest: string | null; highest: string | null } | null;
+  /** Owners and managers: what each one cost on average over 12 months, by quantity. */
+  average_cost?: string | null;
+  average_cost_purchases?: number | null;
 }
 
 interface CustomerPrice {
@@ -247,6 +250,13 @@ export function Part({ id }: { id: string }) {
             )}
             {part.list_price !== null && <Stat label="List price" value={money(part.list_price)} />}
             {part.purchase_cost !== null && <Stat label="Cost" value={money(part.purchase_cost)} />}
+            {part.average_cost != null && (
+              <Stat
+                label="Average cost"
+                value={money(part.average_cost)}
+                detail={`Last 12 months · ${part.average_cost_purchases ?? 0} purchase${part.average_cost_purchases === 1 ? "" : "s"}`}
+              />
+            )}
             {part.last_bought && (
               <Stat
                 label="Last bought"
