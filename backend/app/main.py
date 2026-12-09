@@ -31,7 +31,7 @@ from app.api import quickbooks as quickbooks_api
 from app.api import users as users_api
 from app.auth.throttle import Throttle
 from app.companies import CompanyDatabases, Directory
-from app.core.config import Settings, get_settings
+from app.core.config import Environment, Settings, get_settings
 from app.core.logs import get_logger, request_id_var, setup_logging, tenant_var, user_var
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.db.session import make_engine
@@ -45,6 +45,10 @@ from app.tenancy import UnknownHostError, parse_host
 
 # Load balancers and uptime checks call these by IP address, so they skip the host check.
 HOST_CHECK_EXEMPT = frozenset({"/api/health"})
+# Intuit only sends sandbox sign-ins back to http://localhost, so in development that address
+# stays valid for the QuickBooks callback even when the app is served on another name (a
+# phone on the same Wi-Fi, docs/phone-testing.md). The callback forwards to the company site.
+DEV_LOCALHOST_PATHS = frozenset({"/api/integrations/quickbooks/callback"})
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 log = get_logger("parttrail.http")
 
@@ -117,8 +121,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 parse_host(request.headers.get("host", ""), settings.base_domain)
             except UnknownHostError:
-                return JSONResponse({"detail": "Unknown host."}, status_code=400)
+                if not _dev_localhost(request):
+                    return JSONResponse({"detail": "Unknown host."}, status_code=400)
         return await call_next(request)
+
+    def _dev_localhost(request: Request) -> bool:
+        hostname = request.headers.get("host", "").split(":", 1)[0].lower()
+        return (
+            settings.environment is Environment.DEVELOPMENT
+            and hostname == "localhost"
+            and request.url.path in DEV_LOCALHOST_PATHS
+        )
 
     async def unusable_data(request: Request, exc: Exception) -> JSONResponse:
         """Values the database can't take, such as a hidden NUL character in a search: the

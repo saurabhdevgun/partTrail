@@ -104,6 +104,22 @@ def test_unknown_hosts_are_refused(host: str) -> None:
     assert r.headers["x-frame-options"] == "DENY"
 
 
+def test_quickbooks_callback_on_localhost_while_testing_from_a_phone() -> None:
+    # Served on a nip.io name for a phone, but Intuit's sandbox only returns to localhost.
+    callback = "/api/integrations/quickbooks/callback"
+    phone = Settings(environment="development", base_domain="192-168-1-23.nip.io")
+    c = TestClient(create_app(phone), base_url="http://localhost:8000")
+    r = c.get(callback, params={"state": "not-a-state"})
+    assert r.json()["detail"] == "This QuickBooks link is not valid."  # past the host check
+    assert c.get("/api/version").status_code == 400  # nothing else on localhost
+    for env in ("test", "production"):  # only ever in development
+        other = Settings(environment="test", base_domain="parttrail.app")
+        if env == "production":
+            other = other.model_copy(update={"environment": "production"})
+        r = TestClient(create_app(other), base_url="http://localhost:8000").get(callback)
+        assert r.json() == {"detail": "Unknown host."}
+
+
 def test_health_answers_on_any_host() -> None:
     c = TestClient(create_app(Settings(environment="test")), base_url="http://10.0.0.5:8080")
     assert c.get("/api/health").status_code == 200
