@@ -39,8 +39,8 @@ class Saved:
 class Summary:
     id: UUID
     filename: str
-    file_type: str
-    size_bytes: int
+    file_type: str | None  # None for an entry typed in by hand (no file)
+    size_bytes: int | None
     status: str
     guess: str | None
     uploaded_by: UUID
@@ -48,6 +48,7 @@ class Summary:
     created_at: datetime
     error: str | None
     post_status: str | None = None  # posting / posted / failed, once a draft was sent
+    source: str = "upload"  # upload, or typed (made by hand, no file)
 
 
 @dataclass(frozen=True)
@@ -98,9 +99,38 @@ def save(
     return Saved(doc_id, duplicate=False)
 
 
+TITLES = {"expense": "Expense", "bill": "Bill", "invoice": "Invoice", "inventory": "New parts"}
+
+
+def create_typed(
+    conn: Connection, cipher: TenantCipher, tenant_id: UUID, user_id: UUID, kind: str
+) -> UUID:
+    """An entry made by hand: no file to read, so it is ready for its draft at once."""
+    doc_id: UUID = conn.execute(text("SELECT gen_random_uuid()")).scalar_one()
+    conn.execute(
+        text(
+            "INSERT INTO documents (id, tenant_id, uploaded_by, source, status, guess, "
+            "filename_enc, read_at) VALUES (:i, :t, :u, 'typed', 'read', :g, :fn, now())"
+        ),
+        {
+            "i": doc_id,
+            "t": tenant_id,
+            "u": user_id,
+            "g": kind,
+            "fn": cipher.seal(
+                DbKeyStore(conn),
+                tenant_id,
+                TITLES[kind].encode(),
+                filename_context(tenant_id, str(doc_id)),
+            ),
+        },
+    )
+    return doc_id
+
+
 _SUMMARY = (
     "d.id, d.filename_enc, d.file_type, d.size_bytes, d.status, d.guess, d.uploaded_by, "
-    "u.full_name, d.created_at, d.error, d.post_status"
+    "u.full_name, d.created_at, d.error, d.post_status, d.source"
 )
 
 
@@ -123,6 +153,7 @@ def _summary(conn: Connection, cipher: TenantCipher, tenant_id: UUID, row: Any) 
         row.created_at,
         row.error,
         row.post_status,
+        row.source,
     )
 
 
@@ -174,12 +205,12 @@ def detail(conn: Connection, cipher: TenantCipher, tenant_id: UUID, doc_id: UUID
 def original(
     conn: Connection, cipher: TenantCipher, tenant_id: UUID, doc_id: UUID
 ) -> tuple[str, str, bytes] | None:
-    """(filename, file type, bytes) of the uploaded file."""
+    """(filename, file type, bytes) of the uploaded file; None if there is none."""
     row = conn.execute(
         text("SELECT id, filename_enc, file_type, content_enc FROM documents WHERE id = :i"),
         {"i": doc_id},
     ).one_or_none()
-    if row is None:
+    if row is None or row.content_enc is None:
         return None
     store, key = DbKeyStore(conn), str(row.id)
     name = cipher.open(store, tenant_id, bytes(row.filename_enc), filename_context(tenant_id, key))

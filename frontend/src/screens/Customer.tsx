@@ -1,6 +1,7 @@
 /** One customer: who they are, what they owe, and their invoices, which can be narrowed to the
  * ones with a given part number (typed any way: BC-3030, bc3030, bc 3030). */
 import { useEffect, useState } from "preact/hooks";
+import { NewEntryButton } from "../components/NewEntry";
 import { PageTitle, Shell } from "../components/Shell";
 import { Card, Empty, Icon, Loading, Notice, Pager, Pill, Segments } from "../components/ui";
 import { query } from "../lib/api";
@@ -180,6 +181,11 @@ export function Customer({ id }: { id: string }) {
               {contact || "No contact details"}
               {!c.active && <> · <Pill>Inactive in QuickBooks</Pill></>}
             </p>
+            {can("upload_documents") && c.active && (
+              <div class="mt-3">
+                <NewEntryButton kind="invoice" customerId={c.id} />
+              </div>
+            )}
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-[1_1_440px]">

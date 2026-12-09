@@ -117,7 +117,7 @@ test.describe("assistant and uploads", () => {
     await expect(page.getByText("You have changes that aren't saved.")).toBeVisible();
     await page.getByRole("button", { name: "Confirm and add to QuickBooks" }).click();
     await expect(page.getByText("Added to QuickBooks as an expense (number 301).")).toBeVisible();
-    await page.getByRole("link", { name: "← All uploads" }).click();
+    await page.getByRole("link", { name: "← Receipts & bills" }).click();
     await expect(page.getByText("In QuickBooks")).toBeVisible();
   });
 });

@@ -67,6 +67,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("POST", "/api/documents"): P.UPLOAD_DOCUMENTS,
     ("GET", "/api/documents"): P.UPLOAD_DOCUMENTS,
     ("GET", "/api/documents/reference"): P.UPLOAD_DOCUMENTS,
+    ("POST", "/api/documents/new"): P.UPLOAD_DOCUMENTS,
     ("GET", "/api/documents/{doc_id}"): P.UPLOAD_DOCUMENTS,
     ("GET", "/api/documents/{doc_id}/file"): P.UPLOAD_DOCUMENTS,
     ("POST", "/api/documents/{doc_id}/read"): P.UPLOAD_DOCUMENTS,

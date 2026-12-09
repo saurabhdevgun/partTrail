@@ -1,5 +1,6 @@
 /** One part: stock, prices, where it was last bought, and what each customer last paid. */
 import { useState } from "preact/hooks";
+import { NewEntryButton } from "../components/NewEntry";
 import { PageTitle, Shell } from "../components/Shell";
 import { Card, Empty, Icon, INPUT, Loading, Notice, Pill } from "../components/ui";
 import { query } from "../lib/api";
@@ -230,6 +231,11 @@ export function Part({ id }: { id: string }) {
             </div>
           </div>
           {part.description && <p class="text-[15px]">{part.description}</p>}
+          {can("upload_documents") && part.active && (
+            <div>
+              <NewEntryButton kind="invoice" label="Sell this part" itemId={part.id} />
+            </div>
+          )}
           <div class="grid gap-3 grid-cols-2 lg:grid-cols-4">
             {stocked && (
               <Stat

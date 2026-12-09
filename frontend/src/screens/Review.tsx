@@ -1,6 +1,7 @@
 /** Check this draft: the uploaded file beside the draft made from it, then confirm to post. */
 import { useEffect, useState } from "preact/hooks";
 import { DraftEditor } from "../components/DraftEditor";
+import { NEW_LABELS } from "../components/NewEntry";
 import { PageTitle, Shell } from "../components/Shell";
 import { Button, Card, Loading, Notice, Pill, Segments } from "../components/ui";
 import { ApiError, api, fetchBlob } from "../lib/api";
@@ -25,6 +26,7 @@ export interface DocumentDetail extends DocumentSummary {
 }
 
 const IMAGES = new Set(["jpeg", "png", "webp"]);
+
 const TABLE_ROWS_SHOWN = 12;
 
 function message(reason: unknown): string {
@@ -34,7 +36,7 @@ function message(reason: unknown): string {
 function Preview({ doc }: { doc: DocumentDetail }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    if (!IMAGES.has(doc.file_type)) return;
+    if (!doc.file_type || !IMAGES.has(doc.file_type)) return;
     let made: string | null = null;
     fetchBlob(`/api/documents/${doc.id}/file`)
       .then((blob) => {
@@ -86,7 +88,7 @@ function Preview({ doc }: { doc: DocumentDetail }) {
   }
   return (
     <div class="rounded-xl bg-[#f4f4f6] p-6 text-center text-muted">
-      {doc.file_type.toUpperCase()}
+      {(doc.file_type ?? "").toUpperCase()}
       {doc.pages ? ` · ${doc.pages} page${doc.pages === 1 ? "" : "s"}` : ""}
     </div>
   );
@@ -97,7 +99,7 @@ function FileCard({ doc }: { doc: DocumentDetail }) {
     <Card label="Uploaded file" class="flex-1 basis-[340px] min-w-0 p-4 flex flex-col gap-3">
       <div class="flex justify-between gap-3 text-sm">
         <strong class="break-all">{doc.filename}</strong>
-        <span class="text-muted whitespace-nowrap">{size(doc.size_bytes)}</span>
+        <span class="text-muted whitespace-nowrap">{size(doc.size_bytes ?? 0)}</span>
       </div>
       <Preview doc={doc} />
       {doc.reasons.length > 0 && (
@@ -140,6 +142,8 @@ function Posted({ out }: { out: DraftOut }) {
 }
 
 function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void }) {
+  const typed = doc.source === "typed";
+  const width = typed ? "flex-1 basis-full min-w-0 max-w-4xl" : "flex-1 basis-[420px] min-w-0";
   const { can } = useSession();
   const reference = useApi<Reference>("/api/documents/reference");
   const [out, setOut] = useState<DraftOut | null>(null);
@@ -189,7 +193,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
 
   if (!out || !reference.data) {
     return (
-      <Card label="Draft" class="flex-1 basis-[420px] min-w-0 p-5">
+      <Card label="Draft" class={`${width} p-5`}>
         {error ? <Notice>{error}</Notice> : reference.error ? <Notice>{reference.error.message}</Notice> : <Loading />}
       </Card>
     );
@@ -199,7 +203,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
   const locked = posted || out.post_status === "posting" || busy !== null;
 
   return (
-    <Card label="Draft" class="flex-1 basis-[420px] min-w-0 p-5 flex flex-col gap-4">
+    <Card label="Draft" class={`${width} p-5 flex flex-col gap-4`}>
       <Segments<Kind>
         label="Create as"
         value={kind}
@@ -216,12 +220,17 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
 
       {!draft ? (
         <div class="flex flex-col gap-3">
+          {typed ? (
+            <p>Start filling it in.</p>
+          ) : (
           <p>
             We read this as {GUESSES[doc.guess ?? "unknown"]?.toLowerCase() ?? "something we're not sure of"}
             {doc.confidence ? ` (${doc.confidence} confidence)` : ""}. Make a draft to check before it goes to
             QuickBooks.
           </p>
+          )}
           <div class="flex flex-wrap gap-2">
+            {!typed && (
             <Button
               busy={busy === "ai"}
               disabled={busy !== null}
@@ -233,6 +242,7 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
             >
               {busy === "ai" ? "Reading with AI…" : "Fill it in with AI"}
             </Button>
+            )}
             <Button
               kind="secondary"
               busy={busy === "blank"}
@@ -336,6 +346,7 @@ export function Review({ id }: { id: string }) {
   const once = useOnce();
   const [error, setError] = useState<string | null>(null);
   const doc = detail.data;
+  const typed = doc?.source === "typed";
   const reading = doc?.status === "received" || doc?.status === "reading";
 
   useEffect(() => {
@@ -372,13 +383,16 @@ export function Review({ id }: { id: string }) {
   return (
     <Shell section="documents">
       <Link href="/documents" class="text-sm self-start">
-        ← All uploads
+        ← Receipts & bills
       </Link>
       {!doc ? (
         detail.error ? <Notice>{detail.error.message}</Notice> : <Loading />
       ) : (
         <>
-          <PageTitle title="Check this draft" detail="Nothing goes to QuickBooks until you confirm.">
+          <PageTitle
+            title={typed ? NEW_LABELS[doc.guess as Kind] ?? "New entry" : "Check this draft"}
+            detail="Nothing goes to QuickBooks until you confirm."
+          >
             <Pill tone={statusPill(doc).tone}>{statusPill(doc).label}</Pill>
           </PageTitle>
           {doc.status === "failed" && (
@@ -390,7 +404,7 @@ export function Review({ id }: { id: string }) {
             </Notice>
           )}
           <div class="flex flex-wrap gap-4 items-start">
-            <FileCard doc={doc} />
+            {!typed && <FileCard doc={doc} />}
             {doc.status === "read" ? (
               <DraftCard doc={doc} onSent={() => setSent(true)} />
             ) : reading ? (
@@ -404,7 +418,7 @@ export function Review({ id }: { id: string }) {
             <div class="flex flex-wrap items-center gap-2">
               {confirming ? (
                 <>
-                  <span>Discard this upload and its draft?</span>
+                  <span>{typed ? "Discard this draft?" : "Discard this upload and its draft?"}</span>
                   <Button kind="secondary" busy={working === "discard"} onClick={() => void discard()}>
                     {working === "discard" ? "Discarding…" : "Yes, discard"}
                   </Button>
