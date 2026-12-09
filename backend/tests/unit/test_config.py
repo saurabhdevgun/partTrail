@@ -262,3 +262,11 @@ class TestQuickBooksSettings:
         s = Settings()
         assert s.public_url() == "https://parttrail.app"
         assert s.public_url("acme") == "https://acme.parttrail.app"
+
+    def test_public_url_over_wifi_for_phone_testing(self) -> None:
+        s = Settings(base_domain="192-168-1-23.nip.io", public_port=5173, public_scheme="http")
+        assert s.public_url("acme") == "http://acme.192-168-1-23.nip.io:5173"
+
+    def test_production_refuses_plain_http_links(self) -> None:
+        with pytest.raises(ValidationError, match="PUBLIC_SCHEME"):
+            prod(public_scheme="http")

@@ -48,7 +48,8 @@ database and nothing else (see `docs/adr/0008-database-per-company.md`). It prin
 turn on two-step sign-in (an authenticator app) before they can use the app.
 
 For local development set `PARTTRAIL_BASE_DOMAIN=localhost` and `PARTTRAIL_PUBLIC_PORT=5173`,
-then open `http://acme-trucks.localhost:5173`.
+then open `http://acme-trucks.localhost:5173`. To try it from your phone on the same Wi-Fi, see
+[docs/phone-testing.md](docs/phone-testing.md).
 
 Upgrading from before Day 14b? Development databases made before each company had its own
 database won't migrate: run `docker compose down -v` (deletes local data), then `make db`,

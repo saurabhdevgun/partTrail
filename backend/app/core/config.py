@@ -78,6 +78,9 @@ class Settings(BaseModel):
     session_absolute_hours: int = Field(default=12, ge=1, le=24 * 7)
     # Port the web app is served on, for links in emails and invites (local development only).
     public_port: int | None = Field(default=None, ge=1, le=65535)
+    # http or https for those links. Empty: http for localhost, https otherwise. Set http to try
+    # the app from a phone on the same Wi-Fi (docs/phone-testing.md); production is always https.
+    public_scheme: Literal["http", "https"] | None = None
     # QuickBooks Online app keys (Intuit developer portal > Keys & credentials).
     qbo_client_id: str = ""
     qbo_client_secret: SecretStr = SecretStr("")
@@ -184,6 +187,8 @@ class Settings(BaseModel):
             raise ValueError("production needs PARTTRAIL_DB_LOGIN_KEY set")
         if self.base_domain == "localhost":
             raise ValueError("production cannot use localhost as base_domain")
+        if self.public_scheme == "http":
+            raise ValueError("production cannot use PARTTRAIL_PUBLIC_SCHEME=http")
         if not self.embedding_model_dir:
             raise ValueError("production needs PARTTRAIL_EMBEDDING_MODEL_DIR set")
         if not self.qbo_client_id or not self.qbo_client_secret.get_secret_value():
@@ -200,7 +205,7 @@ class Settings(BaseModel):
 
     def public_url(self, slug: str | None = None) -> str:
         """A company's web address (https://acme-trucks.parttrail.app), or the main site's."""
-        scheme = "http" if self.base_domain == "localhost" else "https"
+        scheme = self.public_scheme or ("http" if self.base_domain == "localhost" else "https")
         port = f":{self.public_port}" if self.public_port else ""
         host = f"{slug}.{self.base_domain}" if slug else self.base_domain
         return f"{scheme}://{host}{port}"
@@ -255,6 +260,7 @@ class Settings(BaseModel):
             "session_idle_minutes",
             "session_absolute_hours",
             "public_port",
+            "public_scheme",
             "qbo_client_id",
             "qbo_client_secret",
             "qbo_environment",

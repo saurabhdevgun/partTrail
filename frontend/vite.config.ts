@@ -9,6 +9,9 @@ export default defineConfig({
     // Local dev: the browser calls /api on the same origin; Vite forwards to FastAPI.
     // Keep the browser's Host header: the API reads the company from the subdomain.
     proxy: { "/api": { target: "http://localhost:8000", changeOrigin: false } },
+    // demo.localhost on this computer; demo.192-168-1-23.nip.io from a phone on the same Wi-Fi
+    // (npm run dev:phone, see docs/phone-testing.md). Any other Host header is refused.
+    allowedHosts: [".localhost", ".nip.io"],
   },
   build: {
     target: "es2022",
