@@ -221,7 +221,7 @@ describe("snap a receipt", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Files can be up to 15 MB."));
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
     fireEvent.change(input, { target: { files: [new File(["x"], "r.jpg", { type: "image/jpeg" })] } });
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("The upload didn't work."));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Can't reach PartTrail. Check your internet connection."));
     fireEvent.change(input, { target: { files: [] } });
   });
 });
