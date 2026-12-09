@@ -188,9 +188,10 @@ def _pick(rows: list[Any], *words: str) -> UUID | None:
     own default (e.g. "Inventory Asset"). The person can change it before posting."""
     if len(rows) == 1:
         return cast(UUID, rows[0].id)
-    for row in rows:
-        if any(word in row.name.lower() for word in words):
-            return cast(UUID, row.id)
+    for word in words:  # the most telling name first
+        for row in rows:
+            if word in row.name.lower():
+                return cast(UUID, row.id)
     return None
 
 
