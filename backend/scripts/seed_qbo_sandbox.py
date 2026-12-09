@@ -129,15 +129,17 @@ class Seeder:
         record = self.client.create(entity, body, request_id(self.client.realm_id, entity, value))
         return str(record["Id"])
 
-    def account(self, account_type: str, sub_type: str | None = None) -> str:
+    def account(self, account_type: str, sub_type: str, name: str = "") -> str:
+        """An account of this type and detail type (QuickBooks insists on both for inventory
+        parts), the one called `name` if there is one."""
         rows = self.client.query(
-            f"SELECT Id, AccountSubType FROM Account WHERE AccountType = '{q(account_type)}'"  # noqa: S608
+            f"SELECT Id, Name, AccountSubType FROM Account WHERE AccountType = '{q(account_type)}'"  # noqa: S608
         )
-        preferred = [r for r in rows if sub_type and r.get("AccountSubType") == sub_type]
-        chosen = (preferred or rows)[:1]
-        if not chosen:
-            raise SystemExit(f"The sandbox has no {account_type} account to use.")
-        return str(chosen[0]["Id"])
+        fits = [r for r in rows if r.get("AccountSubType") == sub_type]
+        fits.sort(key=lambda r: r.get("Name") != name)
+        if not fits:
+            raise SystemExit(f"The sandbox has no {account_type} account of type {sub_type}.")
+        return str(fits[0]["Id"])
 
 
 def seed(client: QboClient, dry_run: bool) -> Seeder:
@@ -145,9 +147,12 @@ def seed(client: QboClient, dry_run: bool) -> Seeder:
     rng = random.Random(42)  # noqa: S311 - test data: the same quantities and prices every run
     today = date.today()
 
-    income = s.account("Income", "SalesOfProductIncome")
-    cogs = s.account("Cost of Goods Sold")
-    asset = s.account("Other Current Asset", "Inventory")
+    income = s.account("Income", "SalesOfProductIncome", "Sales of Product Income")
+    cogs = s.account("Cost of Goods Sold", "SuppliesMaterialsCogs", "Cost of Goods Sold")
+    asset = s.account("Other Current Asset", "Inventory", "Inventory Asset")
+    # Canadian companies must put a GST/HST code on every sale (Ontario's 13% here); a US
+    # sandbox has no such code and needs none.
+    hst = s.find("TaxCode", "Name", "HST ON")
 
     vendors = [
         s.ensure("Vendor", "DisplayName", name, {"DisplayName": name, "CompanyName": name})
@@ -164,9 +169,9 @@ def seed(client: QboClient, dry_run: bool) -> Seeder:
         items[p.sku] = s.ensure(
             "Item",
             "Name",
-            p.sku,  # QuickBooks names must be unique; the part number is
+            p.name,  # shown beside the part number, and what typo-tolerant search matches
             {
-                "Name": p.sku,
+                "Name": p.name,
                 "Sku": p.sku,
                 "Description": p.name,
                 "PurchaseDesc": p.name,
@@ -183,12 +188,15 @@ def seed(client: QboClient, dry_run: bool) -> Seeder:
             },
         )
 
-    def line(detail: str, p: Part, qty: int, unit: float) -> dict[str, Any]:
+    def line(detail: str, p: Part, qty: int, unit: float, tax: str | None = None) -> dict[str, Any]:
+        fields: dict[str, Any] = {"ItemRef": {"value": items[p.sku]}, "Qty": qty, "UnitPrice": unit}
+        if tax:
+            fields["TaxCodeRef"] = {"value": tax}
         return {
             "DetailType": detail,
             "Amount": round(qty * unit, 2),
             "Description": p.name,
-            detail: {"ItemRef": {"value": items[p.sku]}, "Qty": qty, "UnitPrice": unit},
+            detail: fields,
         }
 
     # Bills: one restock per supplier every few weeks. Net 30, so the newest are due soon,
@@ -226,27 +234,26 @@ def seed(client: QboClient, dry_run: bool) -> Seeder:
         drift = 1 + (110 - days_ago) * 0.0004  # later sales a touch dearer
         picked = rng.sample(PARTS, k=rng.randint(1, 4))
         doc = f"SEED-I-{n:03d}"
-        s.ensure(
-            "Invoice",
-            "DocNumber",
-            doc,
-            {
-                "DocNumber": doc,
-                "CustomerRef": {"value": customers[c]},
-                "TxnDate": txn.isoformat(),
-                "DueDate": (txn + timedelta(days=30)).isoformat(),
-                "PrivateNote": "Test data from seed_qbo_sandbox.py",
-                "Line": [
-                    line(
-                        "SalesItemLineDetail",
-                        p,
-                        rng.randint(1, 4),
-                        round(p.price * (1 - discount[c]) * drift, 2),
-                    )
-                    for p in picked
-                ],
-            },
-        )
+        invoice: dict[str, Any] = {
+            "DocNumber": doc,
+            "CustomerRef": {"value": customers[c]},
+            "TxnDate": txn.isoformat(),
+            "DueDate": (txn + timedelta(days=30)).isoformat(),
+            "PrivateNote": "Test data from seed_qbo_sandbox.py",
+            "Line": [
+                line(
+                    "SalesItemLineDetail",
+                    p,
+                    rng.randint(1, 4),
+                    round(p.price * (1 - discount[c]) * drift, 2),
+                    hst,
+                )
+                for p in picked
+            ],
+        }
+        if hst:
+            invoice["GlobalTaxCalculation"] = "TaxExcluded"  # prices before tax
+        s.ensure("Invoice", "DocNumber", doc, invoice)
     return s
 
 

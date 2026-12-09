@@ -74,7 +74,7 @@ cd backend
 
 It adds 4 suppliers, 5 fleet customers, 22 inventory parts with part numbers (BC-3030,
 SL-221, FF-5320, AL-160…; some running low), 9 bills (some due this week, some overdue) and
-18 invoices at differing customer prices. It only runs against a sandbox connection and is
+18 invoices at differing customer prices (with HST ON for a Canadian sandbox). It only runs against a sandbox connection and is
 safe to run again: anything already there is left alone. All names are invented.
 
 ## If something goes wrong
