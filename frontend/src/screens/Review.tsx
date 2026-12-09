@@ -131,13 +131,26 @@ function FileCard({ doc }: { doc: DocumentDetail }) {
   );
 }
 
-function Posted({ out }: { out: DraftOut }) {
+const AS: Record<string, string> = { Purchase: "an expense", Invoice: "an invoice", Bill: "a bill", Item: "new parts" };
+
+function Posted({ out, checking, onCheck }: { out: DraftOut; checking: boolean; onCheck: () => void }) {
   const ids = out.qbo_ids?.join(", ");
+  const what = out.qbo_type ? ` as ${AS[out.qbo_type] ?? out.qbo_type.toLowerCase()}` : "";
   return (
-    <Notice tone="ok">
-      Added to QuickBooks{out.qbo_type ? ` as ${out.qbo_type === "Purchase" ? "an expense" : out.qbo_type.toLowerCase()}` : ""}
-      {ids ? ` (number ${ids})` : ""}.
-    </Notice>
+    <div class="flex flex-col gap-2">
+      <Notice tone="ok">
+        Added to QuickBooks{what}
+        {ids ? ` (number ${ids})` : ""}.{out.verified_at ? " Checked in QuickBooks and saved in PartTrail." : ""}
+      </Notice>
+      {out.verify_note && (
+        <Notice tone="warn">
+          {out.verify_note}{" "}
+          <Button kind="quiet" busy={checking} onClick={onCheck}>
+            {checking ? "Checking…" : "Check again"}
+          </Button>
+        </Notice>
+      )}
+    </div>
   );
 }
 
@@ -292,7 +305,17 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
 
       {error && <Notice>{error}</Notice>}
       {out.post_status === "failed" && out.post_error && <Notice>QuickBooks said: {out.post_error}</Notice>}
-      {posted && <Posted out={out} />}
+      {posted && (
+        <Posted
+          out={out}
+          checking={busy === "check"}
+          onCheck={() =>
+            void run("check", async () =>
+              take(await api<DraftOut>(`/api/documents/${doc.id}/check`, { method: "POST" })),
+            )
+          }
+        />
+      )}
 
       {draft && !posted && (
         <div class="flex flex-wrap gap-2 mt-auto">

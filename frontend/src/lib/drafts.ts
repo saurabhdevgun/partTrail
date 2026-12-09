@@ -94,6 +94,10 @@ export interface DraftOut {
   qbo_ids: string[] | null;
   posted_at: string | null;
   post_error: string | null;
+  /** Read back from QuickBooks, found as sent, and saved in PartTrail. */
+  verified_at?: string | null;
+  /** Why that check hasn't finished, if it hasn't. */
+  verify_note?: string | null;
 }
 
 export interface Ref {

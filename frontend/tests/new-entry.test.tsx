@@ -171,3 +171,40 @@ describe("who sees the buttons", () => {
     expect(await screen.findByRole("button", { name: "New part" })).toBeTruthy();
   });
 });
+
+describe("after sending to QuickBooks", () => {
+  const POSTED = { ...DRAFT_OUT, problems: [], post_status: "posted", qbo_type: "Invoice", qbo_ids: ["9001"] };
+
+  it("says when it was read back from QuickBooks and saved here", async () => {
+    server({
+      "/api/documents/t-1": { ...TYPED, post_status: "posted" },
+      "/api/documents/t-1/draft": { ...POSTED, verified_at: "2026-12-09T15:01:00Z", verify_note: null },
+      "/api/documents/reference": REFERENCE,
+    });
+    render(signedIn(<Review id="t-1" />));
+    expect(
+      await screen.findByText("Added to QuickBooks as an invoice (number 9001). Checked in QuickBooks and saved in PartTrail."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("when the check couldn't finish, it can be checked again", async () => {
+    const answer = later<Response>();
+    const calls = server({
+      "/api/documents/t-1": { ...TYPED, post_status: "posted" },
+      "/api/documents/t-1/draft": { ...POSTED, verified_at: null, verify_note: "QuickBooks accepted it, but we couldn't read it back to check yet." },
+      "/api/documents/reference": REFERENCE,
+      "POST /api/documents/t-1/check": () => answer.promise,
+    });
+    render(signedIn(<Review id="t-1" />));
+    const again = await screen.findByRole("button", { name: "Check again" });
+    expect(screen.getByText(/couldn't read it back/)).toBeTruthy();
+    fireEvent.click(again);
+    fireEvent.click(again);
+    expect(await screen.findByRole("button", { name: "Checking…" })).toBeTruthy();
+    answer.release(json({ ...POSTED, verified_at: "2026-12-09T15:20:00Z", verify_note: null }));
+    expect(await screen.findByText(/Checked in QuickBooks and saved in PartTrail/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(callsTo(calls, "/api/documents/t-1/check")).toHaveLength(1);
+  });
+});
