@@ -167,3 +167,12 @@ def check(sql: str, allowed_views: Iterable[str], all_views: Iterable[str]) -> s
                 raise UnsafeSql(f"the function {name}() is not allowed")
     # The query was checked above; wrapping it caps the rows and keeps it to one statement.
     return f"SELECT * FROM (\n{sql}\n) AS answer LIMIT {ROW_LIMIT + 1}"  # noqa: S608
+
+
+def views_used(sql: str, views: Iterable[str]) -> list[str]:
+    """The views a checked query reads from, in the order of the list given."""
+    try:
+        words = {t.text for t in tokens(sql) if t.kind in ("word", "quoted")}
+    except UnsafeSql:
+        return []
+    return [v for v in views if v in words]

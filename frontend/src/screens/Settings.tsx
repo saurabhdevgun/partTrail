@@ -42,6 +42,7 @@ interface Person {
   is_active: boolean;
   totp_enabled: boolean;
   last_login_at: string | null;
+  last_active_at?: string | null;
 }
 
 /** What the QuickBooks sign-in page sent back (…/settings/quickbooks?connected=1 or ?error=…). */
@@ -157,6 +158,12 @@ function QuickBooks() {
       imports.reload();
     }, "import");
 
+  const syncNow = () =>
+    action.run(async () => {
+      await api("/api/integrations/quickbooks/sync", { method: "POST" });
+      setTimeout(imports.reload, 2000);
+    }, "sync");
+
   const disconnect = () =>
     action.run(async () => {
       await api("/api/integrations/quickbooks/disconnect", { method: "POST" });
@@ -261,8 +268,18 @@ function QuickBooks() {
               {c.status === "needs_reauth" ? "Reconnect QuickBooks" : "Connect to QuickBooks"}
             </Button>
           )}
+          {c.status === "connected" && imported.length > 0 && (
+            <Button onClick={syncNow} disabled={action.busy || running} busy={action.doing === "sync"}>
+              {action.doing === "sync" ? "Syncing…" : "Sync now"}
+            </Button>
+          )}
           {c.status === "connected" && (
-            <Button onClick={startImport} disabled={action.busy || running} busy={action.doing === "import"}>
+            <Button
+              kind={imported.length > 0 ? "secondary" : "primary"}
+              onClick={startImport}
+              disabled={action.busy || running}
+              busy={action.doing === "import"}
+            >
               {imported.length > 0 ? "Import everything again" : "Import from QuickBooks"}
             </Button>
           )}
@@ -452,7 +469,7 @@ function Team() {
                 <span class={p.totp_enabled ? "text-ok" : "text-muted"}>
                   {p.totp_enabled ? "2-step on" : "2-step off"}
                 </span>
-                <span class="text-muted">{p.last_login_at ? `Active ${ago(p.last_login_at)}` : "Never signed in"}</span>
+                <span class="text-muted">{(p.last_active_at ?? p.last_login_at) ? `Active ${ago(p.last_active_at ?? p.last_login_at)}` : "Never signed in"}</span>
               </span>
             </li>
           ))}

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { browser, CONNECT_RESULTS, Settings } from "../src/screens/Settings";
-import { AI_MODELS, AI_OFF, callsTo, goTo, json, OWNER, SALES, server, signedIn } from "./helpers";
+import { AI_MODELS, AI_OFF, callsTo, goTo, json, later, OWNER, SALES, server, signedIn } from "./helpers";
 
 afterEach(() => {
   cleanup();
@@ -328,5 +328,30 @@ describe("Settings: team", () => {
     render(signedIn(<Settings />, { ...SALES, permissions: [...SALES.permissions, "manage_users"] }));
     const team = await screen.findByRole("region", { name: "Team" });
     expect((within(team).getByLabelText("Role") as HTMLSelectElement).options).toHaveLength(0);
+  });
+});
+
+describe("Settings: sync now and last active", () => {
+  it("asks QuickBooks for changes now", async () => {
+    goTo("/settings");
+    const answer = later<Response>();
+    const calls = server(routes({ "POST /api/integrations/quickbooks/sync": () => answer.promise }));
+    render(signedIn(<Settings />));
+    const button = await screen.findByRole("button", { name: "Sync now" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(await screen.findByRole("button", { name: "Syncing…" })).toBeTruthy();
+    answer.release(json({ started: true }, 202));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sync now" })).toBeTruthy());
+    expect(callsTo(calls, "/api/integrations/quickbooks/sync")).toHaveLength(1);
+  });
+
+  it("says when each person was last active", async () => {
+    goTo("/settings");
+    const people = [{ ...PEOPLE[0]!, last_login_at: "2026-01-01T00:00:00Z", last_active_at: new Date().toISOString() }, PEOPLE[1]!];
+    server(routes({ "/api/users": people }));
+    render(signedIn(<Settings />));
+    expect(await screen.findByText("Active just now")).toBeTruthy();
+    expect(screen.getByText("Never signed in")).toBeTruthy();
   });
 });

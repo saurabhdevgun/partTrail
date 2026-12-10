@@ -155,3 +155,28 @@ describe("Ask PartTrail", () => {
     expect(OWNER.permissions).toContain("upload_documents");
   });
 });
+
+describe("Ask PartTrail: where an answer came from", () => {
+  it("names the data used and how fresh it is", async () => {
+    const synced = new Date(Date.now() - 4 * 60_000).toISOString();
+    server({
+      "/api/ai/settings": ON,
+      "/api/ai/models": AI_MODELS,
+      "POST /api/ai/ask": { ...OWES, sources: ["customers", "what customers owe"], synced_up_to: synced },
+    });
+    render(signedIn(<Ask />));
+    fireEvent.click(await screen.findByRole("button", { name: "Who owes me money?" }));
+    expect(await screen.findByText("From your data: customers, what customers owe · synced 4 min ago")).toBeTruthy();
+  });
+
+  it("without a sync time, only the data", async () => {
+    server({
+      "/api/ai/settings": ON,
+      "/api/ai/models": AI_MODELS,
+      "POST /api/ai/ask": { ...OWES, sources: ["parts"], synced_up_to: null },
+    });
+    render(signedIn(<Ask />));
+    fireEvent.click(await screen.findByRole("button", { name: "Who owes me money?" }));
+    expect(await screen.findByText("From your data: parts")).toBeTruthy();
+  });
+});

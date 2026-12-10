@@ -1,11 +1,12 @@
 /** One customer: who they are, what they owe, and their invoices, which can be narrowed to the
  * ones with a given part number (typed any way: BC-3030, bc3030, bc 3030). */
 import { useEffect, useState } from "preact/hooks";
+import { CustomerParts, CustomerPayments } from "../components/CustomerTabs";
 import { NewEntryButton } from "../components/NewEntry";
 import { PageTitle, Shell } from "../components/Shell";
 import { Card, Empty, Icon, Loading, Notice, Pager, Pill, Segments } from "../components/ui";
 import { query } from "../lib/api";
-import { useSession } from "../lib/auth";
+import { type Permission, useSession } from "../lib/auth";
 import { day, initials, money, percent, qty } from "../lib/format";
 import { useApi } from "../lib/hooks";
 import { Link, navigate, useLocation, withParams } from "../lib/router";
@@ -115,6 +116,14 @@ function statusPill(invoice: Invoice) {
   return <Pill tone="danger">{invoice.overdue ? "Overdue" : "Unpaid"}</Pill>;
 }
 
+type Tab = "invoices" | "special" | "parts" | "payments";
+const TABS: { id: Tab; label: string; needs: Permission; count: (c: CustomerDetail) => number | null }[] = [
+  { id: "invoices", label: "Invoices", needs: "view_prices", count: () => null },
+  { id: "special", label: "Special prices", needs: "view_prices", count: (c) => c.special_prices },
+  { id: "parts", label: "Parts bought", needs: "view_prices", count: (c) => c.parts_bought },
+  { id: "payments", label: "Payments", needs: "view_money", count: () => null },
+];
+
 export function Customer({ id }: { id: string }) {
   const location = useLocation();
   const { can } = useSession();
@@ -122,12 +131,14 @@ export function Customer({ id }: { id: string }) {
   const status = (["unpaid", "paid"].find((s) => s === location.params.get("status")) ?? "all") as Status;
   const period = (["12m", "year"].find((p) => p === location.params.get("period")) ?? "all") as Period;
   const offset = Math.max(0, Number(location.params.get("offset")) || 0);
+  const tabs = TABS.filter((t) => can(t.needs));
+  const tab = tabs.find((t) => t.id === location.params.get("tab"))?.id ?? "invoices";
   const [partText, setPartText] = useState(part);
   useEffect(() => setPartText(part), [part]);
 
   const customer = useApi<CustomerDetail>(`/api/customers/${encodeURIComponent(id)}`);
   const invoices = useApi<InvoiceList>(
-    can("view_prices")
+    can("view_prices") && tab === "invoices"
       ? `/api/customers/${encodeURIComponent(id)}/invoices${query({
           part,
           status: status === "all" ? null : status,
@@ -181,11 +192,17 @@ export function Customer({ id }: { id: string }) {
               {contact || "No contact details"}
               {!c.active && <> · <Pill>Inactive in QuickBooks</Pill></>}
             </p>
-            {can("upload_documents") && c.active && (
-              <div class="mt-3">
-                <NewEntryButton kind="invoice" customerId={c.id} />
-              </div>
-            )}
+            <div class="mt-3 flex flex-wrap gap-2 empty:hidden">
+              {c.phone && (
+                <a
+                  href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}
+                  class="lg:hidden inline-flex items-center gap-2 rounded-xl px-4 min-h-11 font-semibold bg-white border border-[#d1d5db] text-ink no-underline"
+                >
+                  Call
+                </a>
+              )}
+              {can("upload_documents") && c.active && <NewEntryButton kind="invoice" customerId={c.id} />}
+            </div>
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-[1_1_440px]">
@@ -215,7 +232,31 @@ export function Customer({ id }: { id: string }) {
         </div>
       </Card>
 
-      {can("view_prices") && (
+      {tabs.length > 1 && (
+        <div role="tablist" aria-label="About this customer" class="flex flex-wrap gap-1 border-b border-line">
+          {tabs.map((t) => {
+            const count = t.count(c);
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                onClick={() => navigate(withParams(location, { tab: t.id === "invoices" ? null : t.id, offset: null }))}
+                class={`px-4 min-h-11 -mb-px border-b-2 font-semibold text-[15px] ${tab === t.id ? "border-ink text-ink" : "border-transparent text-muted hover:text-ink"}`}
+              >
+                {t.label}
+                {count !== null && <span class="ml-1.5 text-sm font-normal text-muted">{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {tab === "special" && <CustomerParts customerId={c.id} special />}
+      {tab === "parts" && <CustomerParts customerId={c.id} special={false} />}
+      {tab === "payments" && <CustomerPayments customerId={c.id} />}
+
+      {can("view_prices") && tab === "invoices" && (
         <Card class="overflow-hidden" label="Invoices">
           <div class="px-4 pt-4 flex items-baseline justify-between">
             <h2 class="text-[17px] font-semibold">Invoices</h2>

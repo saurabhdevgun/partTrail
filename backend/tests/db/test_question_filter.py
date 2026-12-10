@@ -182,7 +182,14 @@ def test_stopped_questions_cost_nothing(
     owner: SignedIn, models: FakeModels, question: str, route: str, answer: str
 ) -> None:
     body = ask(owner, question)
-    assert body == {"route": route, "answer": answer, "sql": None, "table": None}
+    assert body == {
+        "route": route,
+        "answer": answer,
+        "sql": None,
+        "table": None,
+        "sources": [],
+        "synced_up_to": None,
+    }
     assert models.requests == []
 
 

@@ -361,6 +361,35 @@ function DraftCard({ doc, onSent }: { doc: DocumentDetail; onSent: () => void })
   );
 }
 
+/** The other uploads and typed entries still waiting, to go on to the next one. */
+function Waiting({ id }: { id: string }) {
+  const list = useApi<DocumentSummary[]>("/api/documents");
+  const waiting = (list.data ?? []).filter(
+    (d) => d.id !== id && d.status === "read" && (d.post_status === null || d.post_status === "failed"),
+  );
+  if (waiting.length === 0) return null;
+  return (
+    <Card label="Waiting for review" class="p-4">
+      <h2 class="text-[15px] font-semibold mb-1">Waiting for review</h2>
+      <ul class="divide-y divide-[#f0f0f3]">
+        {waiting.slice(0, 5).map((d) => (
+          <li key={d.id}>
+            <Link href={`/documents/${d.id}`} class="flex justify-between gap-3 py-2 text-ink no-underline hover:text-accent">
+              <span class="truncate">{d.filename}</span>
+              <span class="text-sm text-muted whitespace-nowrap">{GUESSES[d.guess ?? "unknown"] ?? d.guess}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {waiting.length > 5 && (
+        <Link href="/documents" class="text-sm">
+          {waiting.length - 5} more
+        </Link>
+      )}
+    </Card>
+  );
+}
+
 export function Review({ id }: { id: string }) {
   const detail = useApi<DocumentDetail>(`/api/documents/${encodeURIComponent(id)}`);
   const [confirming, setConfirming] = useState(false);
@@ -436,6 +465,7 @@ export function Review({ id }: { id: string }) {
               </Card>
             ) : null}
           </div>
+          <Waiting id={doc.id} />
           {error && <Notice>{error}</Notice>}
           {!sent && doc.post_status !== "posted" && doc.post_status !== "posting" && (
             <div class="flex flex-wrap items-center gap-2">

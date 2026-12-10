@@ -521,13 +521,16 @@ def test_part_detail(
         "unit_cost": "62.0000",
     }
     assert body["customer_prices"] == {"customers": 2, "lowest": "85.0000", "highest": "92.0000"}
+    assert body["average_cost"] == "62.0000" and body["average_cost_purchases"] == 1
     for_sales = get(sales, f"/api/parts/{pid}")
     assert for_sales["last_bought"] is None and for_sales["purchase_cost"] is None
+    assert for_sales["average_cost"] is None and for_sales["average_cost_purchases"] is None
     assert for_sales["customer_prices"]["customers"] == 2
     assert get(viewer, f"/api/parts/{pid}")["customer_prices"] is None
     assert owner.client.get(f"/api/parts/{uuid4()}").status_code == 404
     never_bought = get(owner, f"/api/parts/{part_id(company, '14')}")
     assert never_bought["last_bought"] is None
+    assert never_bought["average_cost"] is None and never_bought["average_cost_purchases"] == 0
 
 
 def test_what_did_i_charge(owner: SignedIn, company: Company, engine: Engine) -> None:

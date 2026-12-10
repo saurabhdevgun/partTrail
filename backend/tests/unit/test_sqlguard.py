@@ -124,3 +124,13 @@ def test_views_are_described_for_the_model() -> None:
     assert "  total_home: numeric" in text
     assert {v.name for v in datasets.allowed(Role.OWNER)} == ALL
     assert datasets.allowed(Role.VIEWER) == tuple(v for v in datasets.VIEWS if v.name == "parts")
+
+
+def test_views_used_names_the_views_a_query_reads() -> None:
+    from app.ai.sqlguard import views_used
+
+    names = ["parts", "customers", "sales_docs", "sales_lines"]
+    sql = 'SELECT c.name FROM customers c JOIN "sales_docs" d ON d.customer_id = c.id'
+    assert views_used(sql, names) == ["customers", "sales_docs"]
+    assert views_used("SELECT 'parts'", names) == []  # a string, not a view
+    assert views_used("SELECT ' broken", names) == []

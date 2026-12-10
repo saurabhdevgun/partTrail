@@ -6,6 +6,7 @@ import { useOnce } from "../lib/once";
 import { ACCEPT, fileProblem } from "../lib/files";
 import { ApiError, api, uploadFile } from "../lib/api";
 import { useSession } from "../lib/auth";
+import { ago } from "../lib/format";
 import { useApi } from "../lib/hooks";
 import { Link, navigate } from "../lib/router";
 
@@ -20,6 +21,9 @@ export interface AskReply {
   answer: string;
   sql: string | null;
   table: AskTable | null;
+  /** Where a data answer came from ("invoices and sales receipts"), and how fresh it is. */
+  sources?: string[];
+  synced_up_to?: string | null;
 }
 
 interface Turn {
@@ -89,6 +93,12 @@ function Answer({ reply }: { reply: AskReply }) {
         <p class="text-sm text-muted">
           Showing the first {rows.length} rows{table.truncated ? " (there are more)" : ""}. Ask a
           narrower question to see the rest.
+        </p>
+      )}
+      {reply.sources && reply.sources.length > 0 && (
+        <p class="text-sm text-muted">
+          From your data: {reply.sources.join(", ")}
+          {reply.synced_up_to ? ` · synced ${ago(reply.synced_up_to)}` : ""}
         </p>
       )}
       {reply.sql && (

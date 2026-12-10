@@ -165,6 +165,20 @@ VIEWS: tuple[View, ...] = (
 
 ALL_VIEWS = frozenset(v.name for v in VIEWS)
 
+# How each view is named under an answer ("From your data: invoices, parts").
+TITLES: dict[str, str] = {
+    "parts": "parts",
+    "part_costs": "part costs",
+    "customers": "customers",
+    "customer_balances": "what customers owe",
+    "sales_docs": "invoices and sales receipts",
+    "sales_lines": "invoice lines",
+    "vendors": "suppliers",
+    "purchase_docs": "bills and expenses",
+    "purchase_lines": "bill and expense lines",
+    "payments": "payments",
+}
+
 
 def allowed(role: Role) -> tuple[View, ...]:
     return tuple(v for v in VIEWS if all(can(role, p) for p in v.needs))

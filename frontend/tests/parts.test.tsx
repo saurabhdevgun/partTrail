@@ -251,3 +251,23 @@ describe("Part", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Busy.");
   });
 });
+
+describe("Part: average cost", () => {
+  it("shows what each one cost on average to owners and managers", async () => {
+    goTo("/parts/p-11");
+    server(partRoutes({ ...DETAIL, average_cost: "61.5000", average_cost_purchases: 3 }));
+    render(signedIn(<Part id="p-11" />));
+    expect(await screen.findByText("Average cost")).toBeTruthy();
+    expect(screen.getByText("$61.50")).toBeTruthy();
+    expect(screen.getByText("Last 12 months · 3 purchases")).toBeTruthy();
+    cleanup();
+    server(partRoutes({ ...DETAIL, average_cost: "62.0000", average_cost_purchases: 1 }));
+    render(signedIn(<Part id="p-11" />));
+    expect(await screen.findByText("Last 12 months · 1 purchase")).toBeTruthy();
+    cleanup();
+    server(partRoutes({ ...DETAIL, average_cost: null, average_cost_purchases: null }));
+    render(signedIn(<Part id="p-11" />));
+    await screen.findByRole("heading", { name: "BC-3030" });
+    expect(screen.queryByText("Average cost")).toBeNull();
+  });
+});

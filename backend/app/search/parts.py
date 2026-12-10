@@ -120,6 +120,23 @@ def get_part(conn: Connection, item_id: UUID) -> dict[str, Any] | None:
         .mappings()
         .one_or_none()
     )
+    # What each one cost on average: purchases weighted by quantity, over the last 12 months
+    # (older costs say little about what the next one will cost).
+    average = (
+        conn.execute(
+            text(
+                "SELECT round(sum(l.qty * l.unit_cost) / nullif(sum(l.qty), 0), 4) AS cost, "
+                "count(DISTINCT d.id) AS purchases FROM purchase_lines l "
+                "JOIN purchase_documents d ON d.id = l.document_id "
+                "WHERE l.item_id = :id AND d.doc_type IN ('bill', 'expense') "
+                "AND l.qty > 0 AND l.unit_cost IS NOT NULL "
+                "AND d.txn_date >= current_date - interval '12 months'"
+            ),
+            {"id": item_id},
+        )
+        .mappings()
+        .one()
+    )
     prices = (
         conn.execute(
             text(
@@ -134,6 +151,8 @@ def get_part(conn: Connection, item_id: UUID) -> dict[str, Any] | None:
     return {
         **row,
         "last_bought": dict(last_bought) if last_bought else None,
+        "average_cost": average["cost"],
+        "average_cost_purchases": int(average["purchases"]),
         "customer_prices": dict(prices),
     }
 

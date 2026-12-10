@@ -130,6 +130,14 @@ def test_answers_with_names_masked_both_ways(owner: SignedIn, models: FakeModels
     assert "Ridgeway" not in first and "Ridgeway" not in second
     assert "[CUSTOMER_1]" in first and "[CUSTOMER_1] | 1200.00" in second
     assert "customer_balances" in first and "Today is" in first
+    assert body["sources"] == ["customers", "what customers owe"]
+    assert "synced_up_to" in body  # null until the first change sync
+
+
+def test_answers_without_data_name_no_sources(owner: SignedIn, models: FakeModels) -> None:
+    models.replies = [plan(route="off_topic")]
+    body = ask(owner, "Can you help with my kid's math homework?")
+    assert body["sources"] == [] and body["synced_up_to"] is None
 
 
 def test_names_with_quotes_stay_one_string(owner: SignedIn, models: FakeModels) -> None:
@@ -194,7 +202,14 @@ def test_other_routes_get_fixed_replies(
 ) -> None:
     models.replies = [plan(route, reply="Sure! Here's a poem instead...")]
     body = ask(owner, "Write me a poem")
-    assert body == {"route": route, "answer": answer, "sql": None, "table": None}
+    assert body == {
+        "route": route,
+        "answer": answer,
+        "sql": None,
+        "table": None,
+        "sources": [],
+        "synced_up_to": None,
+    }
     assert len(models.requests) == 1
 
 
@@ -235,6 +250,8 @@ def test_database_errors_get_one_more_try(owner: SignedIn, models: FakeModels) -
         "answer": assistant.GAVE_UP,
         "sql": "SELECT email FROM customers",
         "table": None,
+        "sources": [],  # it didn't run: nothing to name
+        "synced_up_to": None,
     }
     assert "the database said" in models.body(1)["messages"][-1]["content"]
     assert len(models.requests) == 2

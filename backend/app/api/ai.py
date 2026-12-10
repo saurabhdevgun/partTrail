@@ -14,8 +14,9 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 
-from app.ai import catalogue
+from app.ai import catalogue, datasets, sqlguard
 from app.ai import gateway as ai
 from app.ai.assistant import Assistant, Route, Turn
 from app.ai.catalogue import Provider
@@ -25,6 +26,7 @@ from app.auth import service
 from app.auth.permissions import Permission, can
 from app.core.keyring import TenantCipher
 from app.db.session import tenant_transaction
+from app.quickbooks import importer
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -253,6 +255,9 @@ class AskOut(BaseModel):
     answer: str
     sql: str | None
     table: TableOut | None
+    # Where a data answer came from, and how current that copy of QuickBooks is.
+    sources: list[str] = []
+    synced_up_to: datetime | None = None
 
 
 @router.post("/ask", response_model=AskOut)
@@ -276,10 +281,22 @@ def ask(
             [Turn(t.role, t.content) for t in body.history],
         )
     table = reply.table
+    sources: list[str] = []
+    synced: datetime | None = None
+    if reply.sql and table is not None:  # an answer that ran: say what it read
+        used = sqlguard.views_used(reply.sql, [v.name for v in datasets.VIEWS])
+        sources = [datasets.TITLES.get(name, name) for name in used]
+        with tenant_transaction(engine, auth.tenant.id) as conn:
+            synced = conn.execute(
+                text("SELECT last_change_sync_at FROM sync_state WHERE entity = :e"),
+                {"e": importer.CHANGES},
+            ).scalar_one_or_none()
     return AskOut(
         route=reply.route,
         answer=reply.answer,
         sql=reply.sql,
+        sources=sources,
+        synced_up_to=synced,
         table=TableOut(columns=table.columns, rows=table.rows, truncated=table.truncated)
         if table
         else None,

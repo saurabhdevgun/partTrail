@@ -333,6 +333,19 @@ def test_dashboard_by_role(app: FastAPI, owner: SignedIn, company: Company) -> N
 
     viewer = get(staff(app, owner, company, "viewer"), "/api/dashboard")
     assert viewer["low_stock"] is not None and viewer["today"] is None
+    assert viewer["to_review"] is None  # can't make drafts
+
+
+def test_dashboard_counts_what_waits_for_review(
+    app: FastAPI, owner: SignedIn, company: Company
+) -> None:
+    assert get(owner, "/api/dashboard")["to_review"] == 0
+    sales_client = staff(app, owner, company, "sales")
+    for _ in range(2):
+        r = owner.client.post("/api/documents/new", json={"kind": "bill"}, headers=owner.headers)
+        assert r.status_code == 201, r.text
+    assert get(owner, "/api/dashboard")["to_review"] == 2
+    assert get(sales_client, "/api/dashboard")["to_review"] == 0  # only their own
 
 
 def test_dashboard_without_inventory(owner: SignedIn, monkeypatch: pytest.MonkeyPatch) -> None:
