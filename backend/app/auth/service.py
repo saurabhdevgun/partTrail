@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -356,10 +359,105 @@ def enable_totp(
     code: str,
     *,
     ip: str | None = None,
-) -> None:
+) -> list[str]:
+    """Turn 2FA on once the first code checks out. Returns fresh recovery codes, shown once."""
     check_totp(conn, cipher, session.tenant_id, session.user_id, code, ip=ip)
     conn.execute(text("UPDATE users SET totp_enabled = true WHERE id = :u"), {"u": session.user_id})
     audit(conn, session.tenant_id, "2fa_enabled", actor=session.user_id, ip=ip)
+    return new_recovery_codes(conn, session.tenant_id, session.user_id)
+
+
+# Recovery codes: for when the phone with the authenticator app is lost, wiped or replaced.
+# Each is 12 characters from an alphabet without look-alikes (no 0/o, 1/l/i): about 59 bits.
+RECOVERY_CODE_COUNT = 10
+RECOVERY_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+RECOVERY_CODE_LENGTH = 12
+_SEPARATORS = re.compile(r"[\s-]")
+
+
+def _recovery_hash(user_id: UUID, code: str) -> bytes:
+    normalized = _SEPARATORS.sub("", code).lower()
+    return hashlib.sha256(f"{user_id}:{normalized}".encode()).digest()
+
+
+def is_recovery_code(code: str) -> bool:
+    """A 6-digit code comes from the app; anything else typed at that step is a recovery code."""
+    return not re.fullmatch(r"\d{6}", _SEPARATORS.sub("", code))
+
+
+def new_recovery_codes(conn: Connection, tenant_id: UUID, user_id: UUID) -> list[str]:
+    """Replace the person's recovery codes. The codes themselves are never stored."""
+    codes = []
+    for _ in range(RECOVERY_CODE_COUNT):
+        raw = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(RECOVERY_CODE_LENGTH))
+        codes.append(f"{raw[:4]}-{raw[4:8]}-{raw[8:]}")
+    conn.execute(text("DELETE FROM recovery_codes WHERE user_id = :u"), {"u": user_id})
+    conn.execute(
+        text("INSERT INTO recovery_codes (code_hash, tenant_id, user_id) VALUES (:h, :t, :u)"),
+        [{"h": _recovery_hash(user_id, c), "t": tenant_id, "u": user_id} for c in codes],
+    )
+    return codes
+
+
+def _clear_totp(conn: Connection, user_id: UUID) -> None:
+    conn.execute(
+        text(
+            "UPDATE users SET totp_enabled = false, totp_secret_enc = NULL, "
+            "totp_last_step = NULL WHERE id = :u"
+        ),
+        {"u": user_id},
+    )
+    conn.execute(text("DELETE FROM recovery_codes WHERE user_id = :u"), {"u": user_id})
+
+
+def use_recovery_code(
+    conn: Connection, tenant_id: UUID, user_id: UUID, code: str, *, ip: str | None = None
+) -> None:
+    """Sign-in with a recovery code instead of the app. It means the app is gone, so 2FA is
+    switched off (and the other codes dropped): the person sets up a new app straight away when
+    their role requires it. Wrong codes count towards the lockout like wrong app codes."""
+    failed = conn.execute(
+        text("SELECT failed_login_count FROM users WHERE id = :u FOR UPDATE"), {"u": user_id}
+    ).scalar_one()
+    used = conn.execute(
+        text("DELETE FROM recovery_codes WHERE code_hash = :h AND user_id = :u RETURNING user_id"),
+        {"h": _recovery_hash(user_id, code), "u": user_id},
+    ).first()
+    if used is None:
+        register_failure(conn, tenant_id, user_id, failed, ip=ip)
+        raise AuthError("invalid_code", "That recovery code didn't work. Check it and try again.")
+    _clear_totp(conn, user_id)
+    conn.execute(text("UPDATE users SET failed_login_count = 0 WHERE id = :u"), {"u": user_id})
+    audit(conn, tenant_id, "2fa_recovery_code_used", actor=user_id, ip=ip)
+
+
+def reset_totp(
+    conn: Connection,
+    tenant_id: UUID,
+    user_id: UUID,
+    *,
+    actor: UUID | None,
+    ip: str | None = None,
+) -> None:
+    """Someone else turns off a person's 2FA (an owner or manager, or the operator when the
+    actor is None) after checking who is asking. The person is signed out everywhere and sets
+    up a new app at their next sign-in, when their role requires it."""
+    _clear_totp(conn, user_id)
+    conn.execute(
+        text("UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = :u"),
+        {"u": user_id},
+    )
+    end_all_sessions(conn, user_id)
+    audit(
+        conn,
+        tenant_id,
+        "2fa_reset",
+        actor=actor,
+        entity="user",
+        entity_id=str(user_id),
+        ip=ip,
+        details={} if actor else {"by": "operator"},
+    )
 
 
 def is_locked(conn: Connection, user_id: UUID) -> bool:

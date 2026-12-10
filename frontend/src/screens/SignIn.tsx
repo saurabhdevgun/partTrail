@@ -1,14 +1,16 @@
-/** Signing in: password, then the 6-digit code from an authenticator app, or setting one up. */
+/** Signing in: password, then the 6-digit code from an authenticator app (or a recovery code
+ * when the phone is gone), or setting one up and saving the recovery codes that come with it. */
 import { useEffect, useState } from "preact/hooks";
 import { QrCode } from "../components/QrCode";
 import { Button, Field, INPUT, Notice } from "../components/ui";
 import { useOnce } from "../lib/once";
 import { ApiError, api } from "../lib/api";
 
-type Step = "password" | "code" | "setup";
+type Step = "password" | "code" | "setup" | "codes";
 
 interface LoginOut {
   status: "ok" | "mfa_required" | "mfa_setup_required";
+  recovery_codes?: string[] | null;
 }
 
 interface SetupOut {
@@ -40,11 +42,14 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [saved, setSaved] = useState(false);
 
-  // Copies the key without spaces, the form every authenticator app accepts.
-  const copyKey = async (secret: string) => {
+  // Copies the key without spaces (the form every authenticator app accepts), or the codes.
+  const copyText = async (value: string) => {
     try {
-      await navigator.clipboard.writeText(secret);
+      await navigator.clipboard.writeText(value);
       setCopied(true);
     } catch {
       setCopied(false);
@@ -70,6 +75,14 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
 
   async function moveOn(result: LoginOut) {
     const next = NEXT_STEP[result.status];
+    setRecovering(false);
+    setCopied(false);
+    if (result.recovery_codes?.length) {
+      // 2-step sign-in just went on: these are shown once, so they're saved before going in.
+      setRecoveryCodes(result.recovery_codes);
+      setStep("codes");
+      return;
+    }
     if (next === "done") {
       props.onSignedIn();
       return;
@@ -103,10 +116,10 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
   const submitCode = (event: Event) => {
     event.preventDefault();
     const path = step === "setup" ? "/api/auth/2fa/enable" : "/api/auth/login/verify";
+    // A recovery code keeps its dashes; the server ignores spaces and dashes in both kinds.
+    const typed = recovering ? code.trim() : code.replace(/\s/g, "");
     void run(async () => {
-      await moveOn(
-        await api<LoginOut>(path, { method: "POST", body: { code: code.replace(/\s/g, "") } }),
-      );
+      await moveOn(await api<LoginOut>(path, { method: "POST", body: { code: typed } }));
     });
   };
 
@@ -147,7 +160,40 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
             </form>
           )}
 
-          {step !== "password" && (
+          {step === "codes" && (
+            <div class="flex flex-col gap-5">
+              <h1 class="font-display text-2xl font-bold">Save your recovery codes</h1>
+              <p class="text-[15px]">
+                If you lose your phone, sign in with one of these instead of the 6-digit code. Keep them
+                somewhere safe that isn't your phone, like a password manager or a printed page. They
+                won't be shown again.
+              </p>
+              <ul aria-label="Recovery codes" class="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[15px] bg-canvas rounded-lg px-4 py-3 select-all">
+                {recoveryCodes.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+              <div>
+                <Button kind="secondary" onClick={() => void copyText(recoveryCodes.join("\n"))}>
+                  {copied ? "Copied" : "Copy codes"}
+                </Button>
+              </div>
+              <label class="flex items-center gap-3 text-[15px]">
+                <input
+                  type="checkbox"
+                  class="size-5"
+                  checked={saved}
+                  onChange={(e) => setSaved((e.target as HTMLInputElement).checked)}
+                />
+                I've saved my recovery codes
+              </label>
+              <Button disabled={!saved} onClick={() => props.onSignedIn()}>
+                Continue
+              </Button>
+            </div>
+          )}
+
+          {(step === "code" || step === "setup") && (
             <form class="flex flex-col gap-5" onSubmit={submitCode}>
               <h1 class="font-display text-2xl font-bold">
                 {step === "setup" ? "Set up 2-step sign-in" : "Enter your code"}
@@ -180,7 +226,7 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
                           >
                             {groupKey(setup.secret)}
                           </code>
-                          <Button kind="secondary" onClick={() => void copyKey(setup.secret)}>
+                          <Button kind="secondary" onClick={() => void copyText(setup.secret)}>
                             {copied ? "Copied" : "Copy"}
                           </Button>
                         </div>
@@ -190,26 +236,61 @@ export function SignIn(props: { startAt?: Step; onSignedIn: () => void }) {
                     !error && <p class="text-muted">Preparing your key…</p>
                   )}
                 </div>
+              ) : recovering ? (
+                <p class="text-[15px]">
+                  Type one of the recovery codes you saved when you set up 2-step sign-in. Each works once;
+                  then you'll add PartTrail to the authenticator app on your new phone.
+                </p>
               ) : (
                 <p class="text-[15px]">Open your authenticator app and type the 6-digit code.</p>
               )}
-              <Field id="code" label="6-digit code">
-                <input
-                  id="code"
-                  inputMode="numeric"
-                  autocomplete="one-time-code"
-                  pattern="[0-9 ]*"
-                  maxLength={12}
-                  required
-                  class={`${INPUT} tracking-[0.3em] text-lg`}
-                  value={code}
-                  onInput={(e) => setCode(value(e))}
-                />
-              </Field>
+              {recovering ? (
+                <Field id="code" label="Recovery code">
+                  <input
+                    key="recovery"
+                    id="code"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck={false}
+                    maxLength={20}
+                    required
+                    class={`${INPUT} font-mono text-lg`}
+                    value={code}
+                    onInput={(e) => setCode(value(e))}
+                  />
+                </Field>
+              ) : (
+                <Field id="code" label="6-digit code">
+                  <input
+                    key="app"
+                    id="code"
+                    inputMode="numeric"
+                    autocomplete="one-time-code"
+                    pattern="[0-9 ]*"
+                    maxLength={12}
+                    required
+                    class={`${INPUT} tracking-[0.3em] text-lg`}
+                    value={code}
+                    onInput={(e) => setCode(value(e))}
+                  />
+                </Field>
+              )}
               {error && <Notice>{error}</Notice>}
               <Button type="submit" busy={busy}>
                 {busy ? "Checking…" : "Continue"}
               </Button>
+              {step === "code" && (
+                <Button
+                  kind="quiet"
+                  onClick={() => {
+                    setRecovering(!recovering);
+                    setCode("");
+                    setError(null);
+                  }}
+                >
+                  {recovering ? "Use the code from my app instead" : "Lost your phone? Use a recovery code"}
+                </Button>
+              )}
             </form>
           )}
         </div>

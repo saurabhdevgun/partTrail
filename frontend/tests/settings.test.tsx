@@ -331,6 +331,61 @@ describe("Settings: team", () => {
   });
 });
 
+describe("Settings: resetting someone's 2-step sign-in", () => {
+  const TEAM = [
+    PEOPLE[0],
+    { id: "u3", email: "max@acme.example", full_name: "Max Chen", role: "manager", is_active: true,
+      totp_enabled: true, last_login_at: null },
+    { id: "u4", email: "pat@acme.example", full_name: "Pat Lee", role: "owner", is_active: true,
+      totp_enabled: true, last_login_at: null },
+  ];
+
+  it("asks first, then resets and says what happens next", async () => {
+    goTo("/settings");
+    const calls = server(routes({ "/api/users": TEAM, "POST /api/users/u4/reset-2fa": new Response(null, { status: 204 }) }));
+    render(signedIn(<Settings />));
+    const team = await screen.findByRole("region", { name: "Team" });
+    await within(team).findByText("Pat Lee");
+    // Not for yourself (that's what recovery codes are for).
+    expect(within(team).getAllByRole("button", { name: "Reset 2-step" })).toHaveLength(2);
+    fireEvent.click(within(team).getAllByRole("button", { name: "Reset 2-step" })[1]);
+    expect(within(team).getByText(/checking it's really them/)).toBeTruthy();
+    expect(within(team).getByText(/set up their new phone/)).toBeTruthy();
+    fireEvent.click(within(team).getByRole("button", { name: "Cancel" }));
+    expect(within(team).queryByText(/checking it's really them/)).toBeNull();
+    expect(callsTo(calls, "/api/users/u4/reset-2fa")).toHaveLength(0);
+
+    fireEvent.click(within(team).getAllByRole("button", { name: "Reset 2-step" })[1]);
+    fireEvent.click(within(team).getByRole("button", { name: "Reset 2-step sign-in" }));
+    expect(await within(team).findByText(/Pat Lee can sign in again with their password, then set up/)).toBeTruthy();
+    expect(callsTo(calls, "/api/users/u4/reset-2fa")).toHaveLength(1);
+  });
+
+  it("shows why a reset failed, and a manager can reset other managers but not owners", async () => {
+    goTo("/settings");
+    server(routes({ "/api/users": TEAM, "POST /api/users/u3/reset-2fa": json({ detail: "Nope." }, 403) }));
+    render(signedIn(<Settings />, { ...OWNER, email: "dee@acme.example", role: "manager", permissions: OWNER.permissions.filter((p) => p !== "manage_company") }));
+    const team = await screen.findByRole("region", { name: "Team" });
+    await within(team).findByText("Max Chen");
+    expect(within(team).getAllByRole("button", { name: "Reset 2-step" })).toHaveLength(1);
+    fireEvent.click(within(team).getByRole("button", { name: "Reset 2-step" }));
+    expect(within(team).getByText(/signed out everywhere\./)).toBeTruthy();
+    fireEvent.click(within(team).getByRole("button", { name: "Reset 2-step sign-in" }));
+    expect(await within(team).findByText("Nope.")).toBeTruthy();
+  });
+
+  it("says a manager just signs in with their password afterwards", async () => {
+    goTo("/settings");
+    server(routes({ "/api/users": TEAM, "POST /api/users/u3/reset-2fa": new Response(null, { status: 204 }) }));
+    render(signedIn(<Settings />));
+    const team = await screen.findByRole("region", { name: "Team" });
+    await within(team).findByText("Max Chen");
+    fireEvent.click(within(team).getAllByRole("button", { name: "Reset 2-step" })[0]);
+    fireEvent.click(within(team).getByRole("button", { name: "Reset 2-step sign-in" }));
+    expect(await within(team).findByText("Done. Max Chen can sign in again with their password.")).toBeTruthy();
+  });
+});
+
 describe("Settings: sync now and last active", () => {
   it("asks QuickBooks for changes now", async () => {
     goTo("/settings");

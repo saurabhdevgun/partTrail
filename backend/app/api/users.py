@@ -1,4 +1,4 @@
-"""People in the company: list them and invite new ones."""
+"""People in the company: list them, invite new ones, reset a lost 2-step sign-in."""
 
 from __future__ import annotations
 
@@ -89,3 +89,27 @@ def invite_user(
         invite_url=invite_url(settings, auth.tenant.slug, token),
         expires_at=expires,
     )
+
+
+@router.post("/{user_id}/reset-2fa", status_code=status.HTTP_204_NO_CONTENT)
+def reset_two_step(user_id: UUID, request: Request, auth: ManagerDep, engine: EngineDep) -> None:
+    """For someone who lost the phone with their authenticator app (and their recovery codes):
+    turns off their 2-step sign-in and signs them out everywhere. Check it's really them first."""
+    if user_id == auth.session.user_id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "To reset your own, sign out and use one of your recovery codes.",
+        )
+    with tenant_transaction(engine, auth.tenant.id) as conn:
+        role = conn.execute(
+            text("SELECT role FROM users WHERE id = :u"), {"u": user_id}
+        ).scalar_one_or_none()
+        if role is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "That person isn't on your team.")
+        if not can_assign(auth.session.role, Role(role)):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Your role can't reset that person's sign-in."
+            )
+        service.reset_totp(
+            conn, auth.tenant.id, user_id, actor=auth.session.user_id, ip=client_ip(request)
+        )

@@ -79,6 +79,54 @@ describe("SignIn", () => {
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
   });
 
+  it("shows the recovery codes once 2-step sign-in is on, and waits until they're saved", async () => {
+    const codes = ["abcd-efgh-jkmn", "pqrs-tuvw-xyz2"];
+    server({
+      "POST /api/auth/2fa/setup": { secret: "JBSWY3DPEHPK3PXP", otpauth_uri: "otpauth://totp/x" },
+      "POST /api/auth/2fa/enable": { status: "ok", csrf_token: "t", recovery_codes: codes },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const done = vi.fn();
+    render(<SignIn startAt="setup" onSignedIn={done} />);
+    await screen.findByLabelText("Setup key");
+    type("6-digit code", "654321");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Save your recovery codes" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Recovery codes" }).textContent).toBe(codes.join(""));
+    fireEvent.click(screen.getByRole("button", { name: "Copy codes" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("abcd-efgh-jkmn\npqrs-tuvw-xyz2"));
+    const go = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText("I've saved my recovery codes"));
+    expect(go.disabled).toBe(false);
+    fireEvent.click(go);
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it("signs in with a recovery code, then sets up the new phone", async () => {
+    const calls = server({
+      "POST /api/auth/login": { status: "mfa_required", csrf_token: "t" },
+      "POST /api/auth/login/verify": { status: "mfa_setup_required", csrf_token: "t" },
+      "POST /api/auth/2fa/setup": { secret: "JBSWY3DPEHPK3PXP", otpauth_uri: "otpauth://totp/x" },
+    });
+    render(<SignIn onSignedIn={() => {}} />);
+    type("Email", "olive@acme.example");
+    type("Password", "pw");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Lost your phone? Use a recovery code" }));
+    expect(screen.queryByLabelText("6-digit code")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use the code from my app instead" }));
+    expect(screen.getByLabelText("6-digit code")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Lost your phone? Use a recovery code" }));
+    type("Recovery code", " abcd-efgh-jkmn ");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Set up 2-step sign-in" })).toBeTruthy();
+    expect(calls[1].body).toEqual({ code: "abcd-efgh-jkmn" });
+    expect(await screen.findByLabelText("Setup key")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /recovery code/ })).toBeNull();
+  });
+
   it("groups a key in fours", () => {
     expect(groupKey("ABCDEFGHIJ")).toBe("ABCD EFGH IJ");
     expect(groupKey("ABCDEFGH")).toBe("ABCD EFGH");

@@ -10,6 +10,7 @@
     python -m app.cli anchor-audit [--slug acme-trucks]   # all companies when no slug
     python -m app.cli verify-audit --slug acme-trucks
     python -m app.cli audit-public-key           # give this to auditors
+    python -m app.cli reset-2fa --slug acme-trucks --email owner@acmetrucks.ca
 
 New companies are created by you (the operator) for now; self-serve sign-up comes later.
 Each company gets its own database (app/provisioning.py); commands that work on every company
@@ -95,6 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--owner-email", required=True)
     create.add_argument("--feature", action="append", default=[], help="switch a feature on")
     sub.add_parser("generate-secrets", help="print fresh production keys")
+    reset = sub.add_parser(
+        "reset-2fa",
+        help="turn off someone's 2-step sign-in after they lost their phone (check who asks!)",
+    )
+    reset.add_argument("--slug", required=True)
+    reset.add_argument("--email", required=True)
     sub.add_parser("audit-public-key", help="print the audit checkpoint public keys")
     rotate = sub.add_parser("rotate-key", help="give a company a new data key and re-seal")
     rotate.add_argument("--slug", required=True)
@@ -249,6 +256,9 @@ def _run(
         print(result.invite_url)
         return 0
 
+    if args.command == "reset-2fa":
+        return _reset_2fa(targets(directory, databases, args.slug)[0], args.email)
+
     if args.command == "rotate-key":
         cipher = build_cipher(settings)
         for t in targets(directory, databases, args.slug):
@@ -309,6 +319,26 @@ def _run(
             print(f"  - {problem}")
         failed = failed or not report.ok
     return 1 if failed else 0
+
+
+def _reset_2fa(t: Target, email: str) -> int:
+    """For an owner locked out with no recovery codes, once you've confirmed it's really them
+    (a call to the number on file, not just an email). Owners and managers reset their team
+    themselves from Settings."""
+    with tenant_transaction(t.engine, t.company.id) as conn:
+        user_id = conn.execute(
+            text("SELECT id FROM users WHERE email = :e"), {"e": email}
+        ).scalar_one_or_none()
+        if user_id is not None:
+            service.reset_totp(conn, t.company.id, user_id, actor=None)
+    if user_id is None:
+        print(f"{t.company.slug}: nobody with the email {email}.")
+        return 1
+    print(
+        f"{t.company.slug}: 2-step sign-in reset for {email}. They're signed out everywhere "
+        "and set up a new authenticator app at their next sign-in."
+    )
+    return 0
 
 
 def _load_examples(settings: Settings) -> int:

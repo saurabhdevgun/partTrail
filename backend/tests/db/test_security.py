@@ -59,6 +59,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("POST", "/api/auth/2fa/enable"): SETUP,
     ("GET", "/api/users"): P.MANAGE_USERS,
     ("POST", "/api/users/invites"): P.MANAGE_USERS,
+    ("POST", "/api/users/{user_id}/reset-2fa"): P.MANAGE_USERS,
     ("GET", "/api/ai/models"): FULL,
     ("GET", "/api/ai/settings"): FULL,
     ("PUT", "/api/ai/settings"): P.MANAGE_COMPANY,
@@ -193,7 +194,7 @@ def test_every_endpoint_is_in_the_access_table_with_its_real_requirement(app: Fa
 
 
 def url(path: str, value: str = "00000000-0000-0000-0000-000000000000") -> str:
-    for name in ("doc_id", "customer_id", "item_id"):
+    for name in ("doc_id", "customer_id", "item_id", "user_id"):
         path = path.replace("{" + name + "}", quote(value, safe=""))
     return path
 

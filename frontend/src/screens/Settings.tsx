@@ -413,6 +413,19 @@ function Team() {
   const [role, setRole] = useState(roles.includes("sales") ? "sales" : roles[0] ?? "viewer");
   const [invite, setInvite] = useState<{ email: string; url: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const resetting = useAction();
+  const [confirming, setConfirming] = useState<Person | null>(null);
+  const [reset, setReset] = useState<Person | null>(null);
+
+  // Someone lost the phone with their authenticator app (and their recovery codes).
+  const resetTwoStep = (person: Person) =>
+    void resetting.run(async () => {
+      await api(`/api/users/${person.id}/reset-2fa`, { method: "POST" });
+      setConfirming(null);
+      setReset(person);
+      people.reload();
+    });
+  const canReset = (p: Person) => p.totp_enabled && p.email !== me.email && roles.includes(p.role);
 
   const send = (event: Event) => {
     event.preventDefault();
@@ -470,7 +483,45 @@ function Team() {
                   {p.totp_enabled ? "2-step on" : "2-step off"}
                 </span>
                 <span class="text-muted">{(p.last_active_at ?? p.last_login_at) ? `Active ${ago(p.last_active_at ?? p.last_login_at)}` : "Never signed in"}</span>
+                {canReset(p) && confirming?.id !== p.id && (
+                  <Button
+                    kind="quiet"
+                    class="min-h-0 px-0"
+                    onClick={() => {
+                      setConfirming(p);
+                      setReset(null);
+                    }}
+                  >
+                    Reset 2-step
+                  </Button>
+                )}
               </span>
+              {confirming?.id === p.id && (
+                <div class="basis-full rounded-xl bg-warn-soft p-4 flex flex-col gap-3 text-[15px]">
+                  <p>
+                    Reset 2-step sign-in for <strong>{p.full_name}</strong>? Do this only after checking it's really
+                    them, for example by calling them. They'll be signed out everywhere
+                    {p.role === "owner" ? " and asked to set up their new phone when they next sign in." : "."}
+                  </p>
+                  {resetting.error && <Notice>{resetting.error}</Notice>}
+                  <div class="flex gap-3">
+                    <Button busy={resetting.busy} onClick={() => resetTwoStep(p)}>
+                      {resetting.busy ? "Resetting…" : "Reset 2-step sign-in"}
+                    </Button>
+                    <Button kind="secondary" onClick={() => setConfirming(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {reset?.id === p.id && (
+                <div class="basis-full">
+                  <Notice tone="ok">
+                    Done. {p.full_name} can sign in again with their password
+                    {p.role === "owner" ? ", then set up 2-step sign-in on their new phone." : "."}
+                  </Notice>
+                </div>
+              )}
             </li>
           ))}
         </ul>

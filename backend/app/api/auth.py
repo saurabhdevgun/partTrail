@@ -71,7 +71,8 @@ class LoginIn(BaseModel):
 
 
 class CodeIn(BaseModel):
-    code: str = Field(min_length=6, max_length=12)
+    # 6 digits from the app, or a recovery code like "abcd-efgh-jkmn" (spaces allowed).
+    code: str = Field(min_length=6, max_length=20)
 
 
 class AcceptInviteIn(BaseModel):
@@ -83,6 +84,8 @@ class AcceptInviteIn(BaseModel):
 class LoginOut(BaseModel):
     status: Literal["ok", "mfa_required", "mfa_setup_required"]
     csrf_token: str
+    # Only when 2FA was just turned on: shown once, never again.
+    recovery_codes: list[str] | None = None
 
 
 class TotpSetupOut(BaseModel):
@@ -112,10 +115,16 @@ STATUS_FOR_STATE = {
 }
 
 
-def _issue(response: Response, settings: Settings, new: NewSession) -> LoginOut:
+def _issue(
+    response: Response, settings: Settings, new: NewSession, codes: list[str] | None = None
+) -> LoginOut:
     max_age = int((new.expires_at - service.now_utc()).total_seconds())
     set_session_cookies(response, settings, new.token, new.csrf_token, max_age)
-    return LoginOut(status=STATUS_FOR_STATE[new.mfa_state], csrf_token=new.csrf_token)  # type: ignore[arg-type]
+    return LoginOut(
+        status=STATUS_FOR_STATE[new.mfa_state],  # type: ignore[arg-type]
+        csrf_token=new.csrf_token,
+        recovery_codes=codes,
+    )
 
 
 @router.post("/login", response_model=LoginOut)
@@ -175,25 +184,28 @@ def verify_code(
             service.end_session(conn, auth.token)
             error = AuthError("locked", "Too many wrong attempts. Try again in 15 minutes.")
         else:
+            state = MfaState.COMPLETE
             try:
-                service.check_totp(
-                    conn, cipher, auth.tenant.id, auth.session.user_id, body.code, ip=ip
-                )
+                if service.is_recovery_code(body.code):
+                    # The app is gone: 2FA goes off, and owners set up a new app next.
+                    service.use_recovery_code(
+                        conn, auth.tenant.id, auth.session.user_id, body.code, ip=ip
+                    )
+                    state = service.state_after_password(auth.session.role, totp_enabled=False)
+                else:
+                    service.check_totp(
+                        conn, cipher, auth.tenant.id, auth.session.user_id, body.code, ip=ip
+                    )
             except AuthError as err:
                 error = err
             else:
                 new = service.rotate_session(
-                    conn,
-                    settings,
-                    auth.token,
-                    auth.session,
-                    MfaState.COMPLETE,
-                    ip=ip,
-                    user_agent=ua,
+                    conn, settings, auth.token, auth.session, state, ip=ip, user_agent=ua
                 )
-                service.audit(
-                    conn, auth.tenant.id, "login_succeeded", actor=auth.session.user_id, ip=ip
-                )
+                if state is MfaState.COMPLETE:
+                    service.audit(
+                        conn, auth.tenant.id, "login_succeeded", actor=auth.session.user_id, ip=ip
+                    )
     _count(throttle, key, error)
     if error is not None:
         raise http_error(error)
@@ -264,7 +276,7 @@ def totp_enable(
     error: AuthError | None = None
     with tenant_transaction(engine, auth.tenant.id) as conn:
         try:
-            service.enable_totp(conn, cipher, auth.session, body.code, ip=ip)
+            codes = service.enable_totp(conn, cipher, auth.session, body.code, ip=ip)
         except AuthError as err:
             error = err
         else:
@@ -282,7 +294,7 @@ def totp_enable(
     _count(throttle, key, error)
     if error is not None:
         raise http_error(error)
-    return _issue(response, settings, new)
+    return _issue(response, settings, new, codes)
 
 
 @router.post("/accept-invite", response_model=AcceptInviteOut)

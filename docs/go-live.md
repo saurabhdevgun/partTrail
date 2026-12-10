@@ -159,3 +159,9 @@ a password, set up two-step sign-in, connect QuickBooks and import.
 - **Live evals** against the real model: the "Live evals" workflow (docs/evals.md).
 - **Rotating a company's key**: `python -m app.cli rotate-key --slug …`.
 - **Checking an audit log**: `python -m app.cli verify-audit --slug …`.
+- **Someone lost the phone with their authenticator app**: they type one of their 10
+  recovery codes (shown once when they turned on 2-step sign-in) at the code step. Without
+  codes, an owner or manager resets them in Settings → Team. An owner with nobody to do that
+  asks you: confirm it's really them (call the number you have on file; an email alone isn't
+  enough), then `python -m app.cli reset-2fa --slug … --email …`. They're signed out
+  everywhere and set up a new app at their next sign-in. Each reset is in the audit log.

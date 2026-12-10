@@ -60,6 +60,7 @@ TENANT_TABLES = (
     "documents",
     "accounts",
     "tax_codes",
+    "recovery_codes",
 )
 
 
@@ -260,6 +261,10 @@ def seed_rows(engine: Engine, admin: Engine, tid: uuid.UUID, slug: str, name: st
                 "expires_at) VALUES (:h, :t, :u, :c, 'complete', now() + interval '1 hour')"
             ),
             {"h": os.urandom(32), "t": tid, "u": user, "c": os.urandom(32)},
+        )
+        conn.execute(
+            text("INSERT INTO recovery_codes (code_hash, tenant_id, user_id) VALUES (:h, :t, :u)"),
+            {"h": os.urandom(32), "t": tid, "u": user},
         )
         conn.execute(
             text(
