@@ -56,7 +56,9 @@ def test_special_prices_are_the_parts_last_sold_below_list(
 ) -> None:
     body = parts_of(owner, customer_id(company, "58"), special="true")
     assert body["total"] == 1 and body["parts"][0]["part_number"] == "BC-3030"
-    assert parts_of(owner, customer_id(company, "61"), special="true") == {"parts": [], "total": 0}
+    maple = parts_of(owner, customer_id(company, "61"), special="true")
+    assert [p["last_price"] for p in maple["parts"]] == ["92.0000"]  # BC-3030 below 100
+    assert parts_of(owner, customer_id(company, "62"), special="true") == {"parts": [], "total": 0}
 
 
 def test_parts_page(owner: SignedIn, company: Company) -> None:
@@ -176,3 +178,5 @@ def test_export_special_prices_need_prices(
     )
     r = owner.client.get("/api/customers/export", params={"filter": "special_prices"})
     assert r.status_code == 403
+    heads = csv_rows(owner.client.get("/api/customers/export"))[0]
+    assert "Special prices" not in heads and heads[-1] == "Sales this year"

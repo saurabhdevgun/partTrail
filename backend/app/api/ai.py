@@ -283,7 +283,7 @@ def ask(
     table = reply.table
     sources: list[str] = []
     synced: datetime | None = None
-    if reply.sql:
+    if reply.sql and table is not None:  # an answer that ran: say what it read
         used = sqlguard.views_used(reply.sql, [v.name for v in datasets.VIEWS])
         sources = [datasets.TITLES.get(name, name) for name in used]
         with tenant_transaction(engine, auth.tenant.id) as conn:
