@@ -55,7 +55,7 @@ jobs:
           python-version: "3.12"
       - run: uv pip install --system -e .
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-fra
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .models/minilm
           key: minilm-1110a243fdf4706b3f48f1d95db1a4f5529b4d41
